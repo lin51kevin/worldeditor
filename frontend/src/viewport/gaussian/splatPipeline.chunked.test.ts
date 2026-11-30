@@ -498,6 +498,31 @@ describe("GaussianSplatResources progressive chunked upload", () => {
     expect(resources.progressive).toBe(false);
     expect(rec.textures.every((t) => t.destroyed)).toBe(true);
   });
+
+  it("should not write an identity order, since the first GPU sort produces it", () => {
+    const rec = recordingDevice();
+    const resources = new GaussianSplatResources(rec.device, {} as GPUBindGroupLayout);
+    resources.beginChunkedUpload(8, 0, GAUSSIAN_SPLAT_LAYOUT_VERSION, true);
+    resources.appendChunkedUpload(makeSplats(8, 0));
+
+    expect(rec.bufferWrites.filter((w) => w.buffer === resources.gpuOrderBuffer)).toHaveLength(0);
+    expect(rec.bufferWrites.filter((w) => w.buffer === resources.gpuRadiiBuffer)).toHaveLength(1);
+  });
+
+  it("should hand rows to writeTexture tightly packed instead of padding them to 256 bytes", () => {
+    const rec = recordingDevice(16);
+    const resources = new GaussianSplatResources(rec.device, {} as GPUBindGroupLayout);
+    resources.beginChunkedUpload(150, 1, GAUSSIAN_SPLAT_LAYOUT_VERSION);
+    resources.appendChunkedUpload(makeSplats(150, 1));
+
+    const multiRow = rec.textureWrites.filter((w) => w.size.height > 1);
+    expect(multiRow.length).toBeGreaterThan(0);
+    for (const w of multiRow) {
+      const texelBytes = (w.texture as RecordedTexture).descriptor.format === "rgba32uint" ? 16 : 8;
+      expect(w.bytesPerRow).toBe(w.size.width * texelBytes);
+      expect(w.data.byteLength).toBe(w.bytesPerRow * w.size.height);
+    }
+  });
 });
 
 function preparedUpload(rec: ReturnType<typeof recordingDevice>, data: Uint32Array, degree: number, sizes: number[]) {

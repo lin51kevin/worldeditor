@@ -878,12 +878,27 @@ export class SplatRenderer {
     return this.chunkedUpload?.progressive ?? false;
   }
 
+  /** Resolves once the GPU has drained the work queued so far (large allocations included). */
+  whenGpuIdle(): Promise<void> {
+    return this.device.queue.onSubmittedWorkDone?.() ?? Promise.resolve();
+  }
+
+  /** Compile the GPU sort pipelines in the background so the first sorted frame need not wait for them. */
+  warmGpuSort(): Promise<void> {
+    if (typeof this.device.createComputePipeline !== "function") return Promise.resolve();
+    if (!this.gpuSorter) {
+      this.gpuSorter = new GpuSplatSorter(this.device);
+      this.sortTimer = new GpuSortTimer(this.device);
+    }
+    return this.gpuSorter.warmUp();
+  }
+
   /**
    * Append the next chunk (whole layout-v2 records) of the upload started by
    * {@link beginUpload}. Returns `false` after a failure, which also aborts the
    * upload and leaves a `failed` status.
    */
-  appendUpload(chunk: Uint32Array, prepared?: PreparedSplatChunk): boolean {
+  appendUpload(chunk: Uint32Array, prepared?: PreparedSplatChunk, bounds?: SplatUploadBounds): boolean {
     const session = this.chunkedUpload;
     if (!session) throw new Error("No chunked Gaussian upload in progress");
     const first = this.resources.chunkedWritten;
@@ -894,28 +909,39 @@ export class SplatRenderer {
       this.failUpload(session.sourceCount, session.shDegree, "full", "texture-upload-failed");
       return false;
     }
-    session.cpuPositions?.set(extractSplatPositions(chunk, session.stride), first * 3);
-    if (session.progressive) this.refreshProgressive(session, chunk, prepared);
+    session.cpuPositions?.set(prepared?.positions ?? extractSplatPositions(chunk, session.stride), first * 3);
+    if (session.progressive) this.refreshProgressive(session, chunk, prepared, bounds);
     return true;
   }
 
   /**
    * Grow the partial cloud's bounds and, at most every {@link PROGRESSIVE_REFRESH_MS},
    * ask for a re-sort + redraw so the splats uploaded so far appear without
-   * starving the upload of GPU time.
+   * starving the upload of GPU time. `bounds` (the appended chunk's AABB, when the
+   * loader knows it) replaces a scan over every position.
    */
   private refreshProgressive(
     session: ChunkedUploadSession,
     chunk: Uint32Array,
     prepared?: PreparedSplatChunk,
+    bounds?: SplatUploadBounds,
   ): void {
-    const positions = prepared?.positions ?? extractSplatPositions(chunk, session.stride);
-    for (let i = 0; i + 2 < positions.length; i += 3) {
+    if (bounds) {
       for (let a = 0; a < 3; a++) {
-        const v = positions[i + a]!;
-        if (!Number.isFinite(v)) continue;
-        if (v < session.min[a]!) session.min[a] = v;
-        if (v > session.max[a]!) session.max[a] = v;
+        const lo = bounds.min[a]!;
+        const hi = bounds.max[a]!;
+        if (Number.isFinite(lo) && lo < session.min[a]!) session.min[a] = lo;
+        if (Number.isFinite(hi) && hi > session.max[a]!) session.max[a] = hi;
+      }
+    } else {
+      const positions = prepared?.positions ?? extractSplatPositions(chunk, session.stride);
+      for (let i = 0; i + 2 < positions.length; i += 3) {
+        for (let a = 0; a < 3; a++) {
+          const v = positions[i + a]!;
+          if (!Number.isFinite(v)) continue;
+          if (v < session.min[a]!) session.min[a] = v;
+          if (v > session.max[a]!) session.max[a] = v;
+        }
       }
     }
     this.boundsMin = [session.min[0], session.min[1], session.min[2]];

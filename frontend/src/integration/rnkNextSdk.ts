@@ -773,6 +773,14 @@ function adaptRenderer(wasm: WasmModule, sogWasmSource?: SogWasmSource): WorldEd
     activeLodStream?.dispose();
     activeLodStream = null;
   };
+  // Compiles the GPU sort pipelines while the scene downloads, so the first sorted frame does not stall on them.
+  const warmSplatSort = (): void => {
+    try {
+      renderer.warmSplatGpuSort().catch(() => undefined);
+    } catch {
+      // No GPU device yet: the first sorted frame builds the pipelines itself.
+    }
+  };
 
   /** Convert page-space client coordinates to canvas-relative pixels. */
   const toCanvasXY = (clientX: number, clientY: number): [number, number] => {
@@ -1104,6 +1112,7 @@ function adaptRenderer(wasm: WasmModule, sogWasmSource?: SogWasmSource): WorldEd
     getGaussianSplatUploadStatus: () => renderer.getGaussianSplatUploadStatus(),
     loadGaussianSplatsSog: async (metaUrl, options) => {
       stopLodStream();
+      warmSplatSort();
       const sogWasm = wasm as unknown as SogWasm;
       const decoding = await openSogDecoderFor(sogWasm, sogWasmSource, false, options ?? {}, loadSogWorkerFactory);
       try {
@@ -1114,6 +1123,7 @@ function adaptRenderer(wasm: WasmModule, sogWasmSource?: SogWasmSource): WorldEd
     },
     loadGaussianSplatsStreamed: async (lodMetaUrl, requested) => {
       stopLodStream();
+      warmSplatSort();
       let options = requested;
       if (options?.lodStreaming && !(await supportsLodStreaming(lodMetaUrl, options.signal))) {
         console.info('[Splat] Scene has a single LOD level; loading it whole instead of LOD streaming');

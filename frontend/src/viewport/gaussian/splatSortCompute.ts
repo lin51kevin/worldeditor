@@ -456,6 +456,34 @@ export class GpuSplatSorter {
     return this.drawArgs;
   }
 
+  /**
+   * Build the pipelines asynchronously so their compile stays off the frame that first sorts.
+   * A no-op once built; a sort that starts first simply builds them synchronously.
+   */
+  async warmUp(): Promise<void> {
+    if (this.pipelines) return;
+    const device = this.device;
+    const cp = (code: string, entryPoint: string): Promise<GPUComputePipeline> => {
+      const descriptor: GPUComputePipelineDescriptor = {
+        layout: "auto",
+        compute: { module: device.createShaderModule({ code }), entryPoint },
+      };
+      return typeof device.createComputePipelineAsync === "function"
+        ? device.createComputePipelineAsync(descriptor)
+        : Promise.resolve(device.createComputePipeline(descriptor));
+    };
+    const [init, compact, dyn, hist, scatter, scan, add] = await Promise.all([
+      cp(INIT_SHADER, "init_keys"),
+      cp(COMPACT_SHADER, "compact_visible"),
+      cp(DYN_SHADER, "dyn_params"),
+      cp(HIST_SHADER, "histogram"),
+      cp(SCATTER_SHADER, "scatter"),
+      cp(SCAN_SHADER, "scan_blocks"),
+      cp(ADD_SHADER, "add_offsets"),
+    ]);
+    if (!this.pipelines) this.pipelines = { init, compact, dyn, hist, scatter, scan, add };
+  }
+
   private ensureInit(): SortPipelines {
     if (this.pipelines) return this.pipelines;
     const device = this.device;

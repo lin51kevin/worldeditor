@@ -257,9 +257,9 @@ export interface SplatChunkSink {
     shStride: number;
     origin: [number, number, number];
     splatModel?: string;
-  }): void;
-  /** Called for every chunk in tree order (including the first). */
-  append(chunk: Uint32Array, meta: SogSplatMeta, prepared?: PreparedSplatChunk[]): void;
+  }): void | Promise<void>;
+  /** Called for every chunk in tree order (including the first); a returned promise is awaited, letting the sink yield. */
+  append(chunk: Uint32Array, meta: SogSplatMeta, prepared?: PreparedSplatChunk[]): void | Promise<void>;
   /** Called after the last chunk with the aggregated local bounds. */
   end(bounds: { min: [number, number, number]; max: [number, number, number] }): void;
 }
@@ -392,7 +392,7 @@ export async function loadStreamedSog(
       begun = true;
       origin = decoded.meta.origin;
       shDegree = decoded.meta.shDegree;
-      sink.begin({
+      await sink.begin({
         totalCount,
         shDegree,
         layoutVersion: decoded.meta.layoutVersion,
@@ -403,7 +403,7 @@ export async function loadStreamedSog(
     } else if (decoded.meta.shDegree !== shDegree) {
       throw new Error('Streamed SOG chunks use different SH degrees');
     }
-    sink.append(decoded.buffer, decoded.meta, decoded.prepared);
+    await sink.append(decoded.buffer, decoded.meta, decoded.prepared);
     for (let k = 0; k < 3; k++) {
       min[k] = Math.min(min[k]!, decoded.meta.min[k]!);
       max[k] = Math.max(max[k]!, decoded.meta.max[k]!);

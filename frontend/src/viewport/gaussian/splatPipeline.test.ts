@@ -296,7 +296,9 @@ describe("GaussianSplatResources", () => {
     expect(textureWrites).toHaveLength(28);
     for (const write of textureWrites) {
       const height = (write.size as GPUExtent3DDict).height ?? 1;
-      if (height > 1) expect(write.layout.bytesPerRow! % 256).toBe(0);
+      const width = (write.size as GPUExtent3DDict).width;
+      // writeTexture takes tightly packed rows; no 256-byte padding is built.
+      expect([8, 16]).toContain(write.layout.bytesPerRow! / width);
       expect((write.size as GPUExtent3DDict).depthOrArrayLayers).toBe(1);
       expect(write.data.byteLength).toBeGreaterThanOrEqual(
         write.layout.bytesPerRow! * (height - 1),

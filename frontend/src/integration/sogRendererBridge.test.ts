@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SplatUploadStatus } from '../viewport/gaussian/splatRenderer';
 import type { SogSplatMeta, SogWasm, SplatChunkSink } from './sogLoader';
 
@@ -173,7 +173,7 @@ function fakeStream(
 ) {
   loadStreamedSog.mockImplementation(async (_wasm: SogWasm, _url: string, sink: SplatChunkSink) => {
     const total = chunks.reduce((a, b) => a + b, 0);
-    sink.begin({
+    await sink.begin({
       totalCount: total,
       shDegree: 1,
       layoutVersion: 2,
@@ -181,7 +181,7 @@ function fakeStream(
       origin: [9, 9, 9],
       ...(splatModel ? { splatModel } : {}),
     });
-    for (const n of chunks) sink.append(new Uint32Array(n * STRIDE), meta(n));
+    for (const n of chunks) await sink.append(new Uint32Array(n * STRIDE), meta(n));
     sink.end({ min: [0, 0, 0], max: [1, 1, 1] });
     return { ...result, count: total };
   });
@@ -343,7 +343,7 @@ describe('loadStreamedSogIntoRenderer', () => {
 
   it('should abort the upload and rethrow on a network error after it began', async () => {
     loadStreamedSog.mockImplementation(async (_w: SogWasm, _u: string, sink: SplatChunkSink) => {
-      sink.begin({ totalCount: 5, shDegree: 1, layoutVersion: 2, shStride: STRIDE, origin: [0, 0, 0] });
+      await sink.begin({ totalCount: 5, shDegree: 1, layoutVersion: 2, shStride: STRIDE, origin: [0, 0, 0] });
       throw new Error('Failed to fetch SOG file (404)');
     });
     const { target } = makeTarget();
@@ -412,8 +412,8 @@ describe('prepared slices', () => {
     const count = SOG_UPLOAD_SLICE_SPLATS + 5;
     const slices = [prepared(SOG_UPLOAD_SLICE_SPLATS), prepared(5)];
     loadStreamedSog.mockImplementation(async (_w: SogWasm, _u: string, sink: SplatChunkSink) => {
-      sink.begin({ totalCount: count, shDegree: 1, layoutVersion: 2, shStride: STRIDE, origin: [9, 9, 9] });
-      sink.append(new Uint32Array(count * STRIDE), meta(count), slices);
+      await sink.begin({ totalCount: count, shDegree: 1, layoutVersion: 2, shStride: STRIDE, origin: [9, 9, 9] });
+      await sink.append(new Uint32Array(count * STRIDE), meta(count), slices);
       sink.end({ min: [0, 0, 0], max: [1, 1, 1] });
       return { count, shDegree: 1, origin: [9, 9, 9], min: [0, 0, 0], max: [1, 1, 1] };
     });
@@ -445,5 +445,145 @@ describe('prepared slices', () => {
 
     expect(target.appendGaussianSplats).toHaveBeenCalledTimes(1);
     expect(info.uploadStatus.outcome).toBe('failed');
+  });
+});
+
+describe('upload pacing', () => {
+  const setScheduler = (value: unknown) => {
+    (globalThis as { scheduler?: unknown }).scheduler = value;
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    setScheduler(undefined);
+  });
+
+  const threeSlices = () => {
+    const count = SOG_UPLOAD_SLICE_SPLATS * 3;
+    decodeSogDataset.mockResolvedValue({ buffer: new Uint32Array(count * STRIDE), meta: meta(count) });
+  };
+
+  it('should yield to the main thread after every slice once the budget is spent', async () => {
+    const yielded = vi.fn(() => Promise.resolve());
+    setScheduler({ yield: yielded });
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (clock += 10));
+    threeSlices();
+    const { target } = makeTarget();
+
+    await loadSogIntoRenderer(wasm, target, 'https://h/meta.json');
+
+    expect(yielded).toHaveBeenCalledTimes(3);
+  });
+
+  it('should keep going without yielding while the slices stay within the budget', async () => {
+    const yielded = vi.fn(() => Promise.resolve());
+    setScheduler({ yield: yielded });
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (clock += 0.01));
+    threeSlices();
+    const { target } = makeTarget();
+
+    await loadSogIntoRenderer(wasm, target, 'https://h/meta.json');
+
+    expect(yielded).not.toHaveBeenCalled();
+  });
+
+  it('should stop and abort the upload when the load is cancelled during a yield', async () => {
+    const controller = new AbortController();
+    setScheduler({
+      yield: () => {
+        controller.abort();
+        return Promise.resolve();
+      },
+    });
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (clock += 10));
+    threeSlices();
+    const { target, appended } = makeTarget();
+
+    await expect(
+      loadSogIntoRenderer(wasm, target, 'https://h/meta.json', { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(appended).toHaveLength(1);
+    expect(target.abortGaussianSplatUpload).toHaveBeenCalled();
+    expect(target.endGaussianSplatUpload).not.toHaveBeenCalled();
+  });
+
+  it('should fall back to a message channel when the browser has no scheduler.yield', async () => {
+    setScheduler(undefined);
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (clock += 10));
+    threeSlices();
+    const { target, appended } = makeTarget();
+
+    await loadSogIntoRenderer(wasm, target, 'https://h/meta.json');
+
+    expect(appended).toHaveLength(3);
+  });
+
+  it('should pass the cloud bounds with every slice so the renderer need not scan positions', async () => {
+    threeSlices();
+    const { target } = makeTarget();
+
+    await loadSogIntoRenderer(wasm, target, 'https://h/meta.json');
+
+    const calls = (target.appendGaussianSplats as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls).toHaveLength(3);
+    for (const call of calls) expect(call[2]).toEqual({ min: [-1, -2, -3], max: [4, 5, 6] });
+  });
+
+  it('should pass each streamed chunk its own bounds', async () => {
+    fakeStream([3, 4]);
+    const { target } = makeTarget();
+
+    await loadStreamedSogIntoRenderer(wasm, target, 'https://h/lod-meta.json');
+
+    const calls = (target.appendGaussianSplats as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls.map((c) => c[2])).toEqual([
+      { min: [-1, -2, -3], max: [4, 5, 6] },
+      { min: [-1, -2, -3], max: [4, 5, 6] },
+    ]);
+  });
+
+  it('should let the GPU finish its allocations before the first write', async () => {
+    const events: string[] = [];
+    decodeSogDataset.mockResolvedValue({ buffer: new Uint32Array(STRIDE), meta: meta(1) });
+    const { target } = makeTarget({
+      beginGaussianSplatUpload: vi.fn(() => {
+        events.push('begin');
+        return status({ outcome: 'empty' });
+      }),
+      whenGaussianGpuIdle: vi.fn(async () => {
+        events.push('idle');
+      }),
+      appendGaussianSplats: vi.fn(() => {
+        events.push('append');
+        return true;
+      }),
+    });
+
+    await loadSogIntoRenderer(wasm, target, 'https://h/meta.json');
+
+    expect(events).toEqual(['begin', 'idle', 'append']);
+  });
+
+  it('should wait for the GPU after the first progressive frame, which builds the sort pipelines', async () => {
+    const events: string[] = [];
+    decodeSogDataset.mockResolvedValue({ buffer: new Uint32Array(STRIDE), meta: meta(1) });
+    const { target } = makeTarget({
+      isGaussianUploadProgressive: vi.fn(() => true),
+      render: vi.fn(() => {
+        events.push('render');
+      }),
+      whenGaussianGpuIdle: vi.fn(async () => {
+        events.push('idle');
+      }),
+    });
+
+    await loadSogIntoRenderer(wasm, target, 'https://h/meta.json', { progressive: true });
+
+    expect(events.slice(0, 3)).toEqual(['idle', 'render', 'idle']);
   });
 });

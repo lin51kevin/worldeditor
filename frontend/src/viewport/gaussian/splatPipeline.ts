@@ -632,8 +632,9 @@ export class GaussianSplatResources {
   private writeSideBuffers(prepared: PreparedSplatChunk, first: number): void {
     const n = prepared.count;
     this.opacityHalfBits!.set(prepared.opacity, first);
-    // A resident store is ordered by the GPU sort alone, so skip the identity order.
-    if (!this.chunked?.resident) {
+    // A resident store is ordered by the GPU sort alone, and a progressive upload is not drawn before
+    // its first GPU sort has written the order, so neither needs the identity order.
+    if (!this.chunked?.resident && !this.chunked?.progressive) {
       const order = new Uint32Array(n);
       for (let i = 0; i < n; i++) order[i] = first + i;
       this.device.queue.writeBuffer(
@@ -735,24 +736,16 @@ export class GaussianSplatResources {
     rows: number,
   ): void {
     const rowBytes = width * 4 * plane.BYTES_PER_ELEMENT;
-    const bytes = new Uint8Array(
+    // queue.writeTexture takes any bytesPerRow (the 256-byte alignment only binds buffer<->texture copies).
+    const data = new Uint8Array(
       plane.buffer,
       plane.byteOffset + firstElement * plane.BYTES_PER_ELEMENT,
       rowBytes * rows,
     );
-    let data = bytes;
-    let bytesPerRow = rowBytes;
-    if (rows > 1 && rowBytes % COPY_ROW_ALIGNMENT !== 0) {
-      bytesPerRow = alignTo(rowBytes, COPY_ROW_ALIGNMENT);
-      data = new Uint8Array(bytesPerRow * rows);
-      for (let row = 0; row < rows; row++) {
-        data.set(bytes.subarray(row * rowBytes, (row + 1) * rowBytes), row * bytesPerRow);
-      }
-    }
     this.device.queue.writeTexture(
       { texture, origin },
       data as GPUAllowSharedBufferSource,
-      { bytesPerRow, rowsPerImage: rows },
+      { bytesPerRow: rowBytes, rowsPerImage: rows },
       { width, height: rows, depthOrArrayLayers: 1 },
     );
   }

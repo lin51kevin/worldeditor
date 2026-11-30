@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { GpuSplatSorter, MAX_WORKGROUPS_PER_DIM } from "./splatSortCompute";
 
 type Dispatch = { x: number; y: number };
@@ -332,5 +332,54 @@ describe("GpuSplatSorter visible-only sorting", () => {
     for (const d of dispatchSizes.filter((x) => x.entry === "histogram" || x.entry === "scatter")) {
       expect(d.x * d.y).toBe(Math.ceil(5000 / 256));
     }
+  });
+});
+
+describe("GpuSplatSorter warm-up", () => {
+  it("builds every pipeline through the async API and reuses them for the first sort", async () => {
+    const { device, dispatches } = makeDevice();
+    const asyncBuilt: string[] = [];
+    (device as unknown as Record<string, unknown>).createComputePipelineAsync = async (d: {
+      compute: { entryPoint: string };
+    }) => {
+      asyncBuilt.push(d.compute.entryPoint);
+      return { getBindGroupLayout: () => ({}) };
+    };
+    const sync = vi.fn(device.createComputePipeline.bind(device));
+    (device as unknown as Record<string, unknown>).createComputePipeline = sync;
+    const sorter = new GpuSplatSorter(device);
+
+    await sorter.warmUp();
+    sorter.resize(1000);
+    sorter.sort(device.createCommandEncoder(), transforms, {} as GPUBuffer, [0, 0, 0], [0, 0, 1], 0, 100);
+
+    expect(asyncBuilt.sort()).toEqual(
+      ["add_offsets", "compact_visible", "dyn_params", "histogram", "init_keys", "scan_blocks", "scatter"].sort(),
+    );
+    expect(sync).not.toHaveBeenCalled();
+    expect(dispatches.length).toBeGreaterThan(0);
+  });
+
+  it("falls back to the synchronous API when the device has no async pipeline creation", async () => {
+    const { device } = makeDevice();
+    const sync = vi.fn(device.createComputePipeline.bind(device));
+    (device as unknown as Record<string, unknown>).createComputePipeline = sync;
+    const sorter = new GpuSplatSorter(device);
+
+    await sorter.warmUp();
+
+    expect(sync).toHaveBeenCalledTimes(7);
+  });
+
+  it("is a no-op once the pipelines exist", async () => {
+    const { device } = makeDevice();
+    const sync = vi.fn(device.createComputePipeline.bind(device));
+    (device as unknown as Record<string, unknown>).createComputePipeline = sync;
+    const sorter = new GpuSplatSorter(device);
+    sorter.resize(10);
+
+    await sorter.warmUp();
+
+    expect(sync).toHaveBeenCalledTimes(7);
   });
 });

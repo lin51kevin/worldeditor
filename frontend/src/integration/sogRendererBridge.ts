@@ -29,12 +29,18 @@ export interface ChunkedSplatTarget {
     splatModel?: string,
     progressive?: boolean,
   ): SplatUploadStatus;
-  appendGaussianSplats(chunk: Uint32Array, prepared?: PreparedSplatChunk): boolean;
+  appendGaussianSplats(
+    chunk: Uint32Array,
+    prepared?: PreparedSplatChunk,
+    bounds?: { min: readonly [number, number, number]; max: readonly [number, number, number] },
+  ): boolean;
   endGaussianSplatUpload(bounds: { min: readonly [number, number, number]; max: readonly [number, number, number] }): SplatUploadStatus;
   abortGaussianSplatUpload(): void;
   getGaussianSplatUploadStatus(): Readonly<SplatUploadStatus> | null;
   /** Whether the upload in progress is already drawn (absent = never). */
   isGaussianUploadProgressive?(): boolean;
+  /** Resolves once the GPU has drained the queued work (absent = no wait). */
+  whenGaussianGpuIdle?(): Promise<void>;
   render(): void;
 }
 
@@ -65,7 +71,7 @@ class LoadView {
     private readonly options: GaussianSplatSogOptions,
   ) {}
 
-  appended(): void {
+  async appended(): Promise<void> {
     if (!this.options.progressive || !this.target.isGaussianUploadProgressive?.()) return;
     const now = performance.now();
     if (!this.fired) {
@@ -73,6 +79,8 @@ class LoadView {
       this.lastRenderMs = now;
       this.target.render();
       this.options.onFirstReady?.();
+      // The first frame makes the GPU build its sort pipelines and buffers; wait here rather than inside a blocked write.
+      await this.target.whenGaussianGpuIdle?.();
     } else if (now - this.lastRenderMs >= PROGRESSIVE_RENDER_INTERVAL_MS) {
       this.lastRenderMs = now;
       this.target.render();
@@ -86,22 +94,60 @@ class LoadView {
   }
 }
 
+/** Longest the main thread stays in the upload before it lets input, frames and worker messages run. */
+export const UPLOAD_YIELD_BUDGET_MS = 8;
+
+/** Lets queued input, rendering and worker messages run before the caller continues. */
+export function yieldToMain(): Promise<void> {
+  const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+  if (typeof scheduler?.yield === 'function') return scheduler.yield();
+  if (typeof MessageChannel !== 'undefined') {
+    return new Promise((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        resolve();
+      };
+      channel.port2.postMessage(0);
+    });
+  }
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** Yields once the upload has held the main thread for {@link UPLOAD_YIELD_BUDGET_MS}. */
+class UploadPacer {
+  private sliceStart = performance.now();
+
+  constructor(private readonly signal?: AbortSignal) {}
+
+  async maybeYield(): Promise<void> {
+    if (performance.now() - this.sliceStart < UPLOAD_YIELD_BUDGET_MS) return;
+    await yieldToMain();
+    if (this.signal?.aborted) throw new DOMException('SOG load aborted', 'AbortError');
+    this.sliceStart = performance.now();
+  }
+}
+
 /**
  * Append `buffer` in upload-sized slices; `prepared[k]` is slice `k` already
- * repacked. Returns false as soon as the renderer rejects a slice.
+ * repacked. Yields to the main thread between slices once the budget is spent.
+ * Returns false as soon as the renderer rejects a slice.
  */
-function appendSlices(
+async function appendSlices(
   target: ChunkedSplatTarget,
   buffer: Uint32Array,
   count: number,
   stride: number,
   prepared: PreparedSplatChunk[] | undefined,
-  onSlice?: (splats: number) => void,
-): boolean {
+  pacer: UploadPacer,
+  bounds: { min: readonly [number, number, number]; max: readonly [number, number, number] } | undefined,
+  onSlice?: (splats: number) => void | Promise<void>,
+): Promise<boolean> {
   for (let first = 0, k = 0; first < count; first += SOG_UPLOAD_SLICE_SPLATS, k++) {
     const end = Math.min(count, first + SOG_UPLOAD_SLICE_SPLATS);
-    if (!target.appendGaussianSplats(buffer.subarray(first * stride, end * stride), prepared?.[k])) return false;
-    onSlice?.(end - first);
+    if (!target.appendGaussianSplats(buffer.subarray(first * stride, end * stride), prepared?.[k], bounds)) return false;
+    await onSlice?.(end - first);
+    await pacer.maybeYield();
   }
   return true;
 }
@@ -178,21 +224,33 @@ export async function loadSogIntoRenderer(
     options.progressive === true,
   );
   if (begin.outcome === 'failed') return info(begin);
+  // The texture and buffer allocations are queued; let the GPU finish them before the first write instead of blocking in it.
+  await target.whenGaussianGpuIdle?.();
   const view = new LoadView(target, options);
+  const pacer = new UploadPacer(options.signal);
   const slices = Math.ceil(meta.count / SOG_UPLOAD_SLICE_SPLATS);
   let slicesDone = 0;
   let splatsDone = 0;
   try {
-    const appended = appendSlices(target, buffer, meta.count, meta.shStride, decoded.prepared, (n) => {
-      splatsDone += n;
-      view.appended();
-      options.onProgress?.({
-        chunksDone: ++slicesDone,
-        chunksTotal: slices,
-        splatsDone,
-        splatsTotal: meta.count,
-      });
-    });
+    const appended = await appendSlices(
+      target,
+      buffer,
+      meta.count,
+      meta.shStride,
+      decoded.prepared,
+      pacer,
+      { min: meta.min, max: meta.max },
+      async (n) => {
+        splatsDone += n;
+        await view.appended();
+        options.onProgress?.({
+          chunksDone: ++slicesDone,
+          chunksTotal: slices,
+          splatsDone,
+          splatsTotal: meta.count,
+        });
+      },
+    );
     if (!appended) return info(target.getGaussianSplatUploadStatus() ?? begin);
   } catch (error) {
     target.abortGaussianSplatUpload();
@@ -217,9 +275,10 @@ export async function loadStreamedSogIntoRenderer(
   let layoutVersion = 0;
   let endStatus: SplatUploadStatus | null = null;
   const view = new LoadView(target, options);
+  const pacer = new UploadPacer(options.signal);
 
   const sink: SplatChunkSink = {
-    begin(first) {
+    async begin(first) {
       shDegree = first.shDegree;
       layoutVersion = first.layoutVersion;
       const status = target.beginGaussianSplatUpload(
@@ -232,9 +291,21 @@ export async function loadStreamedSogIntoRenderer(
       );
       if (status.outcome === 'failed') throw new UploadFailure(status, shDegree, layoutVersion);
       begun = true;
+      // The texture and buffer allocations are queued; let the GPU finish them before the first write instead of blocking in it.
+      await target.whenGaussianGpuIdle?.();
     },
-    append(chunk: Uint32Array, meta: SogSplatMeta, prepared?: PreparedSplatChunk[]) {
-      if (!appendSlices(target, chunk, meta.count, meta.shStride, prepared, () => view.appended())) {
+    async append(chunk: Uint32Array, meta: SogSplatMeta, prepared?: PreparedSplatChunk[]) {
+      const ok = await appendSlices(
+        target,
+        chunk,
+        meta.count,
+        meta.shStride,
+        prepared,
+        pacer,
+        { min: meta.min, max: meta.max },
+        () => view.appended(),
+      );
+      if (!ok) {
         const status = target.getGaussianSplatUploadStatus();
         begun = false;
         throw new UploadFailure(status as SplatUploadStatus, shDegree, layoutVersion);

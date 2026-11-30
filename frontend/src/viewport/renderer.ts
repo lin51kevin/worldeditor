@@ -1248,8 +1248,18 @@ export class ViewportRenderer {
   }
 
   /** Append a chunk of layout-v2 records; `false` once the upload has failed. */
-  appendGaussianSplats(chunk: Uint32Array, prepared?: PreparedSplatChunk): boolean {
-    return this.splatRenderer?.appendUpload(chunk, prepared) ?? false;
+  appendGaussianSplats(chunk: Uint32Array, prepared?: PreparedSplatChunk, bounds?: SplatUploadBounds): boolean {
+    return this.splatRenderer?.appendUpload(chunk, prepared, bounds) ?? false;
+  }
+
+  /** Resolves once the GPU has drained the work queued so far, so a large allocation does not stall a later write. */
+  whenGaussianGpuIdle(): Promise<void> {
+    return this.splatRenderer?.whenGpuIdle() ?? Promise.resolve();
+  }
+
+  /** Compile the scene splat GPU sort pipelines in the background ahead of the first sorted frame. */
+  warmSplatGpuSort(): Promise<void> {
+    return this.ensureSceneSplatRenderer().warmGpuSort();
   }
 
   /** Finish the chunked upload (`bounds` in the cloud's local frame). */
