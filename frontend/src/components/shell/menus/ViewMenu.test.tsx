@@ -34,6 +34,7 @@ const t = (key: string) => ({
   'menu.showGrid': 'Show Grid',
   'menu.showAxis': 'Show Axis',
   'menu.showHoverHighlight': 'Show Hover Highlight',
+  'menu.showPerfOverlay': 'Frame Timings',
   'menu.showLayerPanel': 'Show Layer Panel',
   'menu.showPropertyPanel': 'Show Property Panel',
   'menu.showTemplatePanel': 'Show Template Panel',
@@ -59,6 +60,7 @@ describe('ViewMenu', () => {
     const onToggleGrid = vi.fn();
     const onToggleAxis = vi.fn();
     const onToggleHoverHighlight = vi.fn();
+    const onTogglePerfOverlay = vi.fn();
     const onToggleLeftPanel = vi.fn();
     const onToggleRightPanel = vi.fn();
     const onToggleTemplatePanel = vi.fn();
@@ -77,6 +79,7 @@ describe('ViewMenu', () => {
         showGrid={true}
         showAxis={false}
         showHoverHighlight={true}
+        showPerfOverlay={true}
         leftCollapsed={false}
         rightCollapsed={true}
         templatePanelCollapsed={true}
@@ -88,6 +91,7 @@ describe('ViewMenu', () => {
         onToggleGrid={onToggleGrid}
         onToggleAxis={onToggleAxis}
         onToggleHoverHighlight={onToggleHoverHighlight}
+        onTogglePerfOverlay={onTogglePerfOverlay}
         onToggleLeftPanel={onToggleLeftPanel}
         onToggleRightPanel={onToggleRightPanel}
         onToggleTemplatePanel={onToggleTemplatePanel}
@@ -100,6 +104,7 @@ describe('ViewMenu', () => {
     expect(screen.getByRole('button', { name: 'View 2D' })).toHaveAttribute('data-checked', 'false');
     expect(screen.getByRole('button', { name: 'Show Grid' })).toHaveAttribute('data-checked', 'true');
     expect(screen.getByRole('button', { name: 'Show Axis' })).toHaveAttribute('data-checked', 'false');
+    expect(screen.getByRole('button', { name: 'Frame Timings' })).toHaveAttribute('data-checked', 'true');
     expect(screen.getByRole('button', { name: 'Show Layer Panel' })).toHaveAttribute('data-checked', 'true');
     expect(screen.getByRole('button', { name: 'Show Property Panel' })).toHaveAttribute('data-checked', 'false');
     expect(screen.getByRole('button', { name: 'Show Template Panel' })).toHaveAttribute('data-checked', 'false');
@@ -111,6 +116,7 @@ describe('ViewMenu', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show Grid' }));
     fireEvent.click(screen.getByRole('button', { name: 'Show Axis' }));
     fireEvent.click(screen.getByRole('button', { name: 'Show Hover Highlight' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Frame Timings' }));
     fireEvent.click(screen.getByRole('button', { name: 'Show Layer Panel' }));
     fireEvent.click(screen.getByRole('button', { name: 'Show Property Panel' }));
     fireEvent.click(screen.getByRole('button', { name: 'Show Template Panel' }));
@@ -124,6 +130,7 @@ describe('ViewMenu', () => {
     expect(onToggleGrid).toHaveBeenCalledTimes(1);
     expect(onToggleAxis).toHaveBeenCalledTimes(1);
     expect(onToggleHoverHighlight).toHaveBeenCalledTimes(1);
+    expect(onTogglePerfOverlay).toHaveBeenCalledTimes(1);
     expect(onToggleLeftPanel).toHaveBeenCalledTimes(1);
     expect(onToggleRightPanel).toHaveBeenCalledTimes(1);
     expect(onToggleTemplatePanel).toHaveBeenCalledTimes(1);
@@ -144,6 +151,7 @@ describe('ViewMenu', () => {
         showGrid={false}
         showAxis={false}
         showHoverHighlight={false}
+        showPerfOverlay={false}
         leftCollapsed={true}
         rightCollapsed={true}
         templatePanelCollapsed={false}
@@ -155,6 +163,7 @@ describe('ViewMenu', () => {
         onToggleGrid={vi.fn()}
         onToggleAxis={vi.fn()}
         onToggleHoverHighlight={vi.fn()}
+        onTogglePerfOverlay={vi.fn()}
         onToggleLeftPanel={vi.fn()}
         onToggleRightPanel={vi.fn()}
         onToggleTemplatePanel={vi.fn()}

@@ -519,6 +519,30 @@ export interface WorldEditorRenderer {
   /** Smoothed GPU time of the scene splat depth sort in ms; `null` without timestamp-query support. */
   getSplatSortMs?(): number | null;
   /**
+   * Show or hide the frame-timings overlay over the bottom left of the canvas. It shows
+   * measurements, with no text that explains them, and draws no conclusion from them about what
+   * is slow. Readings that have a reference come with a verdict: FPS (full / dropping /
+   * stuttering, against a full 60 fps), and how much of the time the GPU is busy, at most 100%
+   * like the utilization of a system monitor (its time per drawn frame times the frames drawn per
+   * second; normal below 50%, high from 50%, full from 85%), with its time per frame. Plus a
+   * graph of the frame rate of the last 180 drawn frames (60 fps at the top, a line at 30, bars
+   * coloured like the FPS verdict). When some frames reuse the cached static layer, the overlay
+   * says how many. A scene with Gaussian splats also gets a row with the splats drawn (read back
+   * from the GPU a few times a second) and loaded (growing while a streamed scene arrives), and
+   * one with the time of a GPU depth sort, which has no verdict. Below those: an estimate of
+   * the GPU memory the renderer holds (the sizes of the buffers and textures it created;
+   * WebGPU has no real figure), and the frames of the last ten seconds that took over 50 ms to
+   * produce (Chromium only; one without a script can also be the GPU waiting).
+   * GPU time needs `timestamp-query` (the overlay says so without it) and costs a small readback
+   * per frame, so it is off by default. The overlay only advances on drawn frames: a host that
+   * renders on demand sees it update while the scene changes (one frame is drawn when it is
+   * switched on).
+   *
+   * `options.locale` is the host's language: `zh*` for Chinese, anything else for English; the
+   * browser's language when omitted. Optional so hosts bundling an older SDK degrade gracefully.
+   */
+  setPerfOverlay?(enabled: boolean, options?: { locale?: string }): void;
+  /**
    * Cap the static scene's drawn splats at about `maxSplats` while the camera
    * moves: small on-screen splats are thinned, and a settled camera re-renders
    * at full quality. `0` (default) keeps every splat always. Optional so hosts
@@ -1209,6 +1233,9 @@ function adaptRenderer(wasm: WasmModule, sogWasmSource?: SogWasmSource): WorldEd
     },
     getSplatVisibleCount: () => renderer.getSplatVisibleCount(),
     getSplatSortMs: () => renderer.getSplatSortMs(),
+    setPerfOverlay: (enabled: boolean, options?: { locale?: string }) => {
+      renderer.setPerfOverlay(enabled, options);
+    },
     setSplatInteractiveBudget: (maxSplats: number) => {
       renderer.setSplatInteractiveBudget(maxSplats);
     },

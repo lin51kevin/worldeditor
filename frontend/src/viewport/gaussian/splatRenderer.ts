@@ -481,6 +481,7 @@ export class SplatRenderer {
   /** Measures the GPU sort's real duration where the device has timestamp queries. */
   private sortTimer: GpuSortTimer | null = null;
   private visibleCountReadback: Promise<number | null> | null = null;
+  private drawnCountReadback: Promise<number | null> | null = null;
   private budgetFeedbackPending = false;
   private budgetGeneration = 0;
   private queuedBudgetFeedback: { budget: number; settled: boolean; serial: number; generation: number } | null = null;
@@ -602,6 +603,21 @@ export class SplatRenderer {
   /** Number of splats currently loaded. */
   get count(): number {
     return this.resources.count;
+  }
+
+  /**
+   * Splats loaded so far: the occupied slots of a LOD store (whose {@link count} is its capacity), the
+   * ones a chunked upload has written (a partial cloud that is not drawn yet has no {@link count}), else
+   * the whole cloud.
+   */
+  get loadedCount(): number {
+    if (this.resident) return this._uploadStatus.uploadedCount;
+    return this.chunkedUpload ? this.resources.chunkedWritten : this.resources.count;
+  }
+
+  /** Splats the running chunked upload will hold when it finishes, or 0 when none runs. */
+  get uploadTotal(): number {
+    return this.chunkedUpload?.total ?? 0;
   }
 
   /** Changes every time a GPU sort is encoded, i.e. whenever the drawn order/visible set may differ. */
@@ -1593,7 +1609,25 @@ export class SplatRenderer {
     return this.visibleCountReadback;
   }
 
-  private async readVisibleCountBuffer(args: GPUBuffer): Promise<number | null> {
+  /**
+   * How many splats the last frame drew: the GPU sort's survivors (the indirect draw's instance count,
+   * read back from the GPU) or, without the GPU sort, the CPU sort's visible prefix. Unlike
+   * {@link readVisibleCount} it still answers when a newer sort was encoded while the copy was in
+   * flight, so a display can poll it while the camera moves: the copy is queued behind the sort it
+   * reports on, so the count is that sort's.
+   */
+  readDrawnCount(): Promise<number | null> {
+    const args = this.useGpuSort ? this.gpuSorter?.drawArgsBuffer : null;
+    if (!args) return Promise.resolve(this.resources.visibleCount);
+    if (this.drawnCountReadback) return this.drawnCountReadback;
+    this.drawnCountReadback = this.readVisibleCountBuffer(args, false).finally(() => {
+      this.drawnCountReadback = null;
+    });
+    return this.drawnCountReadback;
+  }
+
+  /** `strict`: answer `null` when a newer sort or a budget change has made the count outdated (steering must not use one). */
+  private async readVisibleCountBuffer(args: GPUBuffer, strict = true): Promise<number | null> {
     const generation = this.budgetGeneration;
     const serial = this.sortSerial;
     const staging = this.device.createBuffer({
@@ -1607,7 +1641,8 @@ export class SplatRenderer {
       this.device.queue.submit([encoder.finish()]);
       await staging.mapAsync(1 /* GPUMapMode.READ */);
       mapped = true;
-      if (this.gpuSorter?.drawArgsBuffer !== args || generation !== this.budgetGeneration || serial !== this.sortSerial) return null;
+      if (this.gpuSorter?.drawArgsBuffer !== args) return null;
+      if (strict && (generation !== this.budgetGeneration || serial !== this.sortSerial)) return null;
       return new Uint32Array(staging.getMappedRange().slice(0))[1] ?? 0;
     } finally {
       try {

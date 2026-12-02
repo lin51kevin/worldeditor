@@ -189,6 +189,7 @@ export function createRendererMocks() {
     dispose: vi.fn(),
     setShowGrid: vi.fn(),
     setShowAxis: vi.fn(),
+    setPerfOverlay: vi.fn(),
     setDimension: vi.fn(),
     setViewMode: vi.fn(),
     fitToVertices: vi.fn(),

@@ -12,6 +12,9 @@ import {
   type FrameStatsState,
   type RenderStats,
 } from './renderStats';
+import { PerfOverlayController } from './rendererPerf';
+import type { SplatCountSource } from './perfOverlay';
+import { trackGpuMemory, type GpuMemoryTally } from './gpuMemory';
 
 /**
  * WebGPU viewport renderer.
@@ -211,6 +214,19 @@ export class ViewportRenderer {
   private lastFrameTime = 0;
   /** Smoothed frame-rate accumulator, updated once per drawn frame. */
   private frameStats: FrameStatsState = createFrameStatsState();
+  /** Frame-timings overlay and the profiler that feeds it; read by the frame function as `perf`. */
+  private readonly perf = new PerfOverlayController();
+  /** The GPU memory the renderer has asked of its device, counted from the moment the device is taken (`null` for a test double). */
+  private gpuMemory: GpuMemoryTally | null = null;
+  /** What the frame-timings overlay asks about the scene's Gaussian splats. */
+  private readonly splatCounts: SplatCountSource = {
+    loaded: () => {
+      const splats = this.splatRenderer;
+      return { loaded: splats?.loadedCount ?? 0, total: splats?.uploadTotal ?? 0 };
+    },
+    drawn: () => this.splatRenderer?.readDrawnCount() ?? Promise.resolve(null),
+    sortMs: () => this.splatRenderer?.sortMs ?? null,
+  };
 
   // Visibility flags for grid/axis
   showGrid = true;
@@ -458,9 +474,12 @@ export class ViewportRenderer {
     const tDevice = performance.now();
 
     this.device = device;
+    // Before anything is created on it, so the estimate of GPU memory misses nothing.
+    this.gpuMemory = trackGpuMemory(device);
     this.device.lost.then((info) => {
       console.warn('[Renderer] WebGPU device lost:', info.message);
       this.deviceLost = true;
+      this.perf.detach();
     });
     // Encoding/validation faults are async: they silently invalidate the command
     // encoder (blank frame) unless something reports them.
@@ -498,6 +517,8 @@ export class ViewportRenderer {
     const tBasic = performance.now();
     this.initSpriteRenderer();
     this.setupMouseControls(canvas);
+    // A switch turned on before init takes effect now that there is a device to measure.
+    this.perf.attach(this.device, canvas, { splats: this.splatCounts, memory: this.gpuMemory ?? undefined });
     const tDone = performance.now();
 
     console.info(
@@ -1732,6 +1753,38 @@ export class ViewportRenderer {
   }
 
   /**
+   * Show or hide the frame-timings overlay over the bottom left of the canvas. It shows
+   * measurements, with no text that explains them, and draws no conclusion from them about what
+   * is slow. Readings that have a reference come with a verdict: FPS (full / dropping /
+   * stuttering, against a full 60 fps), and how much of the time the GPU is busy, at most 100%
+   * like the utilization of a system monitor (its time per drawn frame times the frames drawn per
+   * second; normal below 50%, high from 50%, full from 85%), with its time per frame. Plus a
+   * graph of the frame rate of the last 180 drawn frames (60 fps at the top, a line at 30, bars
+   * coloured like the FPS verdict). When some frames reuse the cached static layer, the overlay
+   * says how many: they skip that layer, so their GPU time is not comparable with a redraw's. A
+   * scene with Gaussian splats also gets a row with the splats drawn and loaded (see
+   * {@link SplatCountSource}) and one with the time of a GPU depth sort, which has no verdict.
+   * Below those: an estimate of the GPU memory the renderer holds (the sizes of the buffers and
+   * textures it created; WebGPU has no real figure), and the frames of the last ten seconds that
+   * took over 50 ms to produce (Chromium only; one without a script can also be the GPU
+   * waiting). GPU time needs `timestamp-query` (the overlay says so without it) and costs a small
+   * readback per frame, so it is off by default. A switch turned on before `init()` takes effect
+   * once the renderer has a device.
+   *
+   * `options.locale` is the host's language: `zh*` for Chinese, anything else for English; the
+   * browser's language when omitted.
+   */
+  setPerfOverlay(enabled: boolean, options?: { locale?: string }): void {
+    this.perf.setLocale(options?.locale);
+    this.perf.setEnabled(enabled);
+    if (!enabled) return;
+    // The overlay only advances on drawn frames: draw one now so it has a first sample even on an
+    // idle scene. A host that drives frames itself has no render loop to wake, so draw directly.
+    if (this.renderLoop) this.markDynamicDirty();
+    else this.render();
+  }
+
+  /**
    * Render the current frame and return it as a PNG data URL (empty string on
    * failure). Convenience wrapper over {@link captureFrame} for hosts that want
    * a non-null string (e.g. thumbnail generation in rnk-next).
@@ -1767,6 +1820,10 @@ export class ViewportRenderer {
         }
         // Keep polling while icon/sign textures are still fetching so they pop in without user input.
         if (this.textureManager?.hasPendingLoads()) {
+          return true;
+        }
+        // The frame-timings overlay only advances on drawn frames, so keep drawing while it is on.
+        if (this.perf.enabled) {
           return true;
         }
         return this.sceneDirty || this.cameraController.isViewDirty;
@@ -1822,6 +1879,7 @@ export class ViewportRenderer {
     this.flyKeyboard.detach();
     this.mouseControlsCleanup?.();
     this.mouseControlsCleanup = null;
+    this.perf.dispose();
     if (this.roadRegistry) {
       disposeRoadMeshRegistry(this.roadRegistry);
       this.roadRegistry = null;

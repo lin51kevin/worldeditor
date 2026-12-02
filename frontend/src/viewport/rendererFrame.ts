@@ -14,6 +14,7 @@ import type { MarkerRenderer } from './markerRenderer';
 import type { SpriteRenderer } from './spriteRenderer';
 import type { SplatRenderer } from './gaussian/splatRenderer';
 import type { ActorSplatInstancer } from './gaussian/actorSplatInstancer';
+import type { FrameProbe, FrameProfiler } from './framePerf';
 
 /** Subset of ViewportRenderer state/methods needed for frame rendering + capture. */
 export interface RendererFrameInternals {
@@ -80,6 +81,8 @@ export interface RendererFrameInternals {
   staticRevision: number;
   staticLayerCacheEnabled: boolean;
   staticLayerCache: StaticLayerCache | null;
+  /** Frame-timings overlay: while its profiler is set, every drawn frame is timed. */
+  perf?: { readonly frameProfiler: FrameProfiler | null };
   markSceneDirty(): void;
   render?(): void;
 }
@@ -202,6 +205,7 @@ function renderWithStaticLayerCache(
   encoder: GPUCommandEncoder,
   texture: GPUTexture,
   viewProj: ArrayLike<number>,
+  probe?: FrameProbe | null,
 ): void {
   let cache = r.staticLayerCache;
   if (cache && (cache.width !== r.width || cache.height !== r.height)) cache = disposeStaticLayerCache(cache);
@@ -217,6 +221,8 @@ function renderWithStaticLayerCache(
     cache.sortRevision === sortRevision &&
     cache.stateKey === stateKey &&
     sameMatrix(cache.viewProj, viewProj);
+  // A frame that reuses the cache skips the static layer, so its GPU time is not comparable with a redraw's.
+  probe?.markCached(fresh);
   if (!fresh) {
     // Read before drawing: anything the draw itself dirties must invalidate the next frame.
     const revision = r.staticRevision;
@@ -246,6 +252,8 @@ function renderWithStaticLayerCache(
   const size = [r.width, r.height];
   encoder.copyTextureToTexture({ texture: cache.color }, { texture }, size);
   encoder.copyTextureToTexture({ texture: cache.depth }, { texture: r.depthTexture }, size);
+  // The dynamic pass is the frame's last: it stamps the end of the frame when timing.
+  const endWrites = probe?.endWrites();
   const pass = encoder.beginRenderPass({
     colorAttachments: [{ view: texture.createView(), loadOp: 'load', storeOp: 'store' }],
     depthStencilAttachment: {
@@ -253,6 +261,7 @@ function renderWithStaticLayerCache(
       depthLoadOp: 'load',
       depthStoreOp: 'store',
     },
+    ...(endWrites && { timestampWrites: endWrites }),
   });
   drawDynamicLayer(r, pass);
   pass.end();
@@ -303,11 +312,16 @@ export function renderFrame(r: RendererFrameInternals, force = false): void {
     submission.requested = false;
   }
 
+  // Time only frames that are really drawn: a lost device and backpressure returned above. A forced
+  // frame is a snapshot capture, whose span says nothing about the live view, so it is left out.
+  const probe = force ? null : (r.perf?.frameProfiler?.startFrame() ?? null);
+
   let texture: GPUTexture;
   try {
     texture = r.context.getCurrentTexture();
   } catch {
     // Canvas/context may be in an invalid state (tab hidden, resize race)
+    probe?.abandon();
     return;
   }
 
@@ -379,6 +393,7 @@ export function renderFrame(r: RendererFrameInternals, force = false): void {
   }
 
   const encoder = r.device.createCommandEncoder();
+  probe?.stampStart(encoder);
 
   // Optional GPU compute sort: writes each cloud's order buffer in-encoder,
   // before the render pass reads it. Returns false when disabled or ineligible
@@ -387,12 +402,14 @@ export function renderFrame(r: RendererFrameInternals, force = false): void {
   if (r.actorSplatRenderer?.hasContent) r.actorSplatRenderer.sortGpu(encoder);
   // actorSplatInstancer uses its own CPU-worker sort (no GPU compute sort path yet).
 
+  // Both paths below end with a render pass that always runs: it stamps the end of the frame.
   if (isStaticLayerCacheable(r, texture)) {
-    renderWithStaticLayerCache(r, encoder, texture, viewProj);
+    renderWithStaticLayerCache(r, encoder, texture, viewProj, probe);
   } else {
     r.staticLayerCache = disposeStaticLayerCache(r.staticLayerCache);
     const swapChainView = texture.createView();
     const msaaView = r.msaaTexture?.createView() ?? swapChainView;
+    const endWrites = probe?.endWrites();
     const pass = encoder.beginRenderPass({
       colorAttachments: [{
         view: msaaView,
@@ -407,18 +424,22 @@ export function renderFrame(r: RendererFrameInternals, force = false): void {
         depthLoadOp: 'clear',
         depthStoreOp: 'store',
       },
+      ...(endWrites && { timestampWrites: endWrites }),
     });
     drawStaticLayer(r, pass);
     drawDynamicLayer(r, pass);
     pass.end();
   }
+  probe?.stampResolve(encoder);
 
   try {
     r.device.queue.submit([encoder.finish()]);
+    probe?.submitted(r.width, r.height);
     if (submission) trackFrameSubmission(r, submission);
   } catch {
     // Transient D3D swap-chain / device-context mismatch; skip frame.
     // This can occur during resize or when the window moves between monitors.
+    probe?.abandon();
   }
 
   // Invoke plugin overlay renderers after main render pass

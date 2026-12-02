@@ -17,6 +17,7 @@ describe('CommandPalette', () => {
         editMode: 'default',
         showGrid: true,
         showAxis: true,
+        showPerfOverlay: false,
         viewMode: 'solid',
       });
       useThemeStore.setState({ theme: 'dark' });
@@ -93,6 +94,16 @@ describe('CommandPalette', () => {
     fireEvent.click(screen.getByText('网格'));
 
     expect(useViewportStore.getState().showGrid).toBe(false);
+    expect(document.querySelector('.cp-overlay')).toBeNull();
+  });
+
+  it('toggles the frame-timings overlay', () => {
+    render(<CommandPalette />);
+
+    openPalette();
+    fireEvent.click(screen.getByText('帧耗时'));
+
+    expect(useViewportStore.getState().showPerfOverlay).toBe(true);
     expect(document.querySelector('.cp-overlay')).toBeNull();
   });
 

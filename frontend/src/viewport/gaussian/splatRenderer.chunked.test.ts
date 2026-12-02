@@ -97,6 +97,21 @@ describe("SplatRenderer chunked upload", () => {
     expect(renderer.uploadStatus).toEqual(status);
   });
 
+  it("should count the splats written so far against the total the upload will hold", () => {
+    const { device } = fakeDevice();
+    const { renderer } = makeRenderer(device);
+    const counts = () => [renderer.loadedCount, renderer.uploadTotal];
+
+    expect(counts()).toEqual([0, 0]);
+    renderer.beginUpload(10, 1, GAUSSIAN_SPLAT_LAYOUT_VERSION);
+    expect(counts()).toEqual([0, 10]);
+    renderer.appendUpload(splats(4));
+    expect(counts()).toEqual([4, 10]);
+    renderer.appendUpload(splats(6, 4));
+    renderer.endUpload(bounds);
+    expect(counts()).toEqual([10, 0]);
+  });
+
   it("should hand the sorter the positions of every chunk in order", () => {
     const { device } = fakeDevice();
     const { renderer, inits } = makeRenderer(device);
@@ -303,6 +318,17 @@ describe("SplatRenderer resident store", () => {
     renderer.setResidentCount(40);
 
     expect(renderer.uploadStatus).toMatchObject({ outcome: "uploaded", uploadedCount: 40, sourceCount: 40 });
+  });
+
+  it("should count the occupied slots as loaded, not the capacity of the store", () => {
+    const { renderer } = residentRenderer();
+    renderer.beginResidentStore(100, 1, GAUSSIAN_SPLAT_LAYOUT_VERSION, bounds);
+    expect([renderer.loadedCount, renderer.uploadTotal]).toEqual([0, 0]);
+
+    renderer.setResidentCount(40);
+
+    expect([renderer.loadedCount, renderer.uploadTotal]).toEqual([40, 0]);
+    expect(renderer.count).toBe(100);
   });
 
   it("should release the store when another cloud replaces it", () => {

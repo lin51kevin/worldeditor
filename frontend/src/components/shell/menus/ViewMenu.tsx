@@ -16,6 +16,7 @@ interface ViewMenuProps extends MenuSectionInteractionProps {
   showGrid: boolean;
   showAxis: boolean;
   showHoverHighlight: boolean;
+  showPerfOverlay: boolean;
   leftCollapsed: boolean;
   rightCollapsed: boolean;
   templatePanelCollapsed: boolean;
@@ -27,6 +28,7 @@ interface ViewMenuProps extends MenuSectionInteractionProps {
   onToggleGrid: MenuAction;
   onToggleAxis: MenuAction;
   onToggleHoverHighlight: MenuAction;
+  onTogglePerfOverlay: MenuAction;
   onToggleLeftPanel: MenuAction;
   onToggleRightPanel: MenuAction;
   onToggleTemplatePanel: MenuAction;
@@ -51,6 +53,7 @@ export function ViewMenu({
   showGrid,
   showAxis,
   showHoverHighlight,
+  showPerfOverlay,
   leftCollapsed,
   rightCollapsed,
   templatePanelCollapsed,
@@ -62,6 +65,7 @@ export function ViewMenu({
   onToggleGrid,
   onToggleAxis,
   onToggleHoverHighlight,
+  onTogglePerfOverlay,
   onToggleLeftPanel,
   onToggleRightPanel,
   onToggleTemplatePanel,
@@ -142,6 +146,11 @@ export function ViewMenu({
           label: t('menu.showHoverHighlight'),
           action: () => { void onToggleHoverHighlight(); },
           checked: showHoverHighlight,
+        },
+        {
+          label: t('menu.showPerfOverlay'),
+          action: () => { void onTogglePerfOverlay(); },
+          checked: showPerfOverlay,
         },
         { separator: true, label: '' },
         {

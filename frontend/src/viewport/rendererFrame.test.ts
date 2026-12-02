@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FrameProfiler } from './framePerf';
 import { renderFrame, STATIC_LAYER_CACHE_MIN_SPLATS, type RendererFrameInternals } from './rendererFrame';
 
 function fakeTexture(width = 800, height = 600) {
@@ -14,8 +15,11 @@ function makeRenderer(options: { cache?: boolean; splats?: number } = {}) {
     end: vi.fn(),
   };
   const encoder = {
-    beginRenderPass: vi.fn(() => pass),
+    beginRenderPass: vi.fn((_descriptor: GPURenderPassDescriptor) => pass),
+    beginComputePass: vi.fn(() => ({ end: vi.fn() })),
     copyTextureToTexture: vi.fn(),
+    resolveQuerySet: vi.fn(),
+    copyBufferToBuffer: vi.fn(),
     finish: vi.fn(() => ({})),
   };
   const scene = {
@@ -225,5 +229,178 @@ describe('renderFrame GPU backpressure', () => {
     expect(fixture.scene.onCamera).not.toHaveBeenCalled();
     expect(fixture.scene.sortGpu).not.toHaveBeenCalled();
     expect(fixture.actors.draw).toHaveBeenCalled();
+  });
+});
+
+/** A device that takes GPU timestamps; every readback reports `ticks` (begin, end) in nanoseconds. */
+function timestampDevice(ticks: [bigint, bigint] = [0n, 2_000_000n]) {
+  return {
+    features: new Set(['timestamp-query']),
+    createQuerySet: vi.fn(() => ({ destroy: vi.fn() })),
+    createBuffer: vi.fn(() => ({
+      destroy: vi.fn(),
+      mapAsync: vi.fn(async () => undefined),
+      getMappedRange: () => new BigUint64Array(ticks).buffer,
+      unmap: vi.fn(),
+    })),
+  } as unknown as GPUDevice;
+}
+
+function withProfiler(fixture: ReturnType<typeof makeRenderer>) {
+  const profiler = new FrameProfiler(timestampDevice());
+  Object.assign(fixture.raw, { perf: { frameProfiler: profiler } });
+  return profiler;
+}
+
+const passDescriptors = (fixture: ReturnType<typeof makeRenderer>) =>
+  fixture.encoder.beginRenderPass.mock.calls.map(([descriptor]) => descriptor);
+const callOrder = (mock: { mock: { invocationCallOrder: number[] } }, index = 0) =>
+  mock.mock.invocationCallOrder[index]!;
+
+describe('renderFrame frame timings', () => {
+  beforeEach(() => {
+    vi.stubGlobal('GPUMapMode', { READ: 1 });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('should stamp the frame start ahead of everything else it encodes', () => {
+    const f = makeRenderer();
+    withProfiler(f);
+
+    renderFrame(f.r);
+
+    expect(f.encoder.beginComputePass).toHaveBeenCalledTimes(1);
+    expect(callOrder(f.encoder.beginComputePass)).toBeLessThan(callOrder(f.scene.sortGpu));
+  });
+
+  it('should stamp the end on the last pass of a frame drawn over the static layer cache', () => {
+    const f = makeRenderer();
+    withProfiler(f);
+
+    renderFrame(f.r);
+    const [staticPass, dynamicPass] = passDescriptors(f);
+    expect(passDescriptors(f)).toHaveLength(2);
+    expect(staticPass!.timestampWrites).toBeUndefined();
+    expect(dynamicPass!.timestampWrites).toEqual({ querySet: expect.anything(), endOfPassWriteIndex: 1 });
+
+    // the cache is fresh now: the only pass left is the dynamic one, and it still carries the stamp
+    renderFrame(f.r);
+    const passes = passDescriptors(f);
+    expect(passes).toHaveLength(3);
+    expect(passes[2]!.timestampWrites).toEqual({ querySet: expect.anything(), endOfPassWriteIndex: 1 });
+  });
+
+  it('should stamp the end on the only pass of a frame drawn without the cache', () => {
+    const f = makeRenderer({ cache: false });
+    withProfiler(f);
+
+    renderFrame(f.r);
+
+    const passes = passDescriptors(f);
+    expect(passes).toHaveLength(1);
+    expect(passes[0]!.timestampWrites).toEqual({ querySet: expect.anything(), endOfPassWriteIndex: 1 });
+  });
+
+  it('should resolve after the last pass and read the frame back once submitted', async () => {
+    const f = makeRenderer({ cache: false });
+    const profiler = withProfiler(f);
+
+    renderFrame(f.r);
+
+    expect(callOrder(f.encoder.resolveQuerySet)).toBeGreaterThan(callOrder(f.encoder.beginRenderPass));
+    expect(callOrder(f.encoder.resolveQuerySet)).toBeLessThan(callOrder(f.encoder.finish));
+    expect(f.encoder.copyBufferToBuffer).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(profiler.timings.gpu).toEqual([2]));
+    expect([profiler.timings.width, profiler.timings.height]).toEqual([800, 600]);
+  });
+
+  it('should leave a frame untimed when its submit fails and keep timing the next one', async () => {
+    const f = makeRenderer({ cache: false });
+    const profiler = withProfiler(f);
+    f.raw.device.queue.submit.mockImplementationOnce(() => {
+      throw new Error('swap chain mismatch');
+    });
+
+    renderFrame(f.r);
+    expect(profiler.version).toBe(0);
+
+    renderFrame(f.r);
+    await vi.waitFor(() => expect(profiler.timings.gpu).toEqual([2]));
+    expect([profiler.timings.width, profiler.timings.height]).toEqual([800, 600]);
+  });
+
+  it('should not time a frame that backpressure skips', () => {
+    const f = makeRenderer({ cache: false });
+    const profiler = withProfiler(f);
+    Object.assign(f.raw.device.queue, { onSubmittedWorkDone: vi.fn(() => new Promise<void>(() => undefined)) });
+
+    renderFrame(f.r);
+    renderFrame(f.r);
+    renderFrame(f.r);
+
+    expect(f.raw.device.queue.submit).toHaveBeenCalledTimes(2);
+    expect(f.encoder.beginComputePass).toHaveBeenCalledTimes(2);
+    expect(profiler.version).toBe(2);
+  });
+
+  it('should mark a frame that reused the static layer cache', async () => {
+    const f = makeRenderer();
+    const profiler = withProfiler(f);
+
+    renderFrame(f.r);
+    renderFrame(f.r);
+
+    await vi.waitFor(() => expect(profiler.timings.gpu).toHaveLength(2));
+    // the first frame drew the static layer, the second found the cache fresh
+    expect(profiler.timings.gpuCached).toEqual([false, true]);
+  });
+
+  it('should never mark a frame drawn without the cache as cached', async () => {
+    const f = makeRenderer({ cache: false });
+    const profiler = withProfiler(f);
+
+    renderFrame(f.r);
+    renderFrame(f.r);
+
+    await vi.waitFor(() => expect(profiler.timings.gpu).toHaveLength(2));
+    expect(profiler.timings.gpuCached).toEqual([false, false]);
+  });
+
+  it('should time the interval between the frames it submits', () => {
+    const f = makeRenderer({ cache: false });
+    const profiler = withProfiler(f);
+    let now = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+
+    renderFrame(f.r);
+    now += 16;
+    renderFrame(f.r);
+
+    expect(profiler.timings.interval).toEqual([16]);
+  });
+
+  it('should leave a forced (snapshot capture) frame out of the timings', () => {
+    const f = makeRenderer({ cache: false });
+    const profiler = withProfiler(f);
+
+    renderFrame(f.r, true);
+
+    expect(f.encoder.beginComputePass).not.toHaveBeenCalled();
+    expect(profiler.version).toBe(0);
+    passDescriptors(f).forEach((descriptor) => expect(descriptor.timestampWrites).toBeUndefined());
+  });
+
+  it('should leave the encoder alone while no profiler is attached', () => {
+    const f = makeRenderer();
+    Object.assign(f.raw, { perf: { frameProfiler: null } });
+
+    renderFrame(f.r);
+
+    expect(f.encoder.beginComputePass).not.toHaveBeenCalled();
+    expect(f.encoder.resolveQuerySet).not.toHaveBeenCalled();
+    passDescriptors(f).forEach((descriptor) => expect(descriptor.timestampWrites).toBeUndefined());
   });
 });

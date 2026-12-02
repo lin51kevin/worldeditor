@@ -25,7 +25,7 @@ export function CommandPalette() {
   const { t } = useTranslation();
 
   const commands = useMemo<Command[]>(() => {
-    const { toggleGrid, toggleAxis, setEditMode, clearSplineKnots, toggleLeftPanel, toggleRightPanel, toggleOutputPanel, toggleToolbar, toggleSnap, setMeasureMode, setDimension } =
+    const { toggleGrid, toggleAxis, togglePerfOverlay, setEditMode, clearSplineKnots, toggleLeftPanel, toggleRightPanel, toggleOutputPanel, toggleToolbar, toggleSnap, setMeasureMode, setDimension } =
       useViewportStore.getState();
     const { toggleTheme } = useThemeStore.getState();
 
@@ -33,6 +33,7 @@ export function CommandPalette() {
       // View
       { id: 'toggle-grid', label: t('toolbar.grid'), category: t('commandPalette.categoryView'), description: t('commandPalette.descToggleGrid'), action: toggleGrid },
       { id: 'toggle-axis', label: t('toolbar.axis'), category: t('commandPalette.categoryView'), description: t('commandPalette.descToggleAxis'), action: toggleAxis },
+      { id: 'toggle-perf-overlay', label: t('menu.showPerfOverlay'), category: t('commandPalette.categoryView'), description: t('commandPalette.descTogglePerfOverlay'), action: togglePerfOverlay },
       { id: 'toggle-left', label: t('commandPalette.toggleLeft'), shortcut: 'Ctrl+B', category: t('commandPalette.categoryView'), description: t('commandPalette.descToggleLeft'), action: toggleLeftPanel },
       { id: 'toggle-right', label: t('commandPalette.toggleRight'), shortcut: 'I', category: t('commandPalette.categoryView'), description: t('commandPalette.descToggleRight'), action: toggleRightPanel },
       { id: 'toggle-output', label: t('commandPalette.toggleOutput'), shortcut: 'Ctrl+J', category: t('commandPalette.categoryView'), description: t('commandPalette.descToggleOutput'), action: toggleOutputPanel },
