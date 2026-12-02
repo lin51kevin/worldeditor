@@ -4,11 +4,13 @@ import { createRef } from 'react';
 import { useViewportSync } from './useViewportSync';
 import { useViewportStore } from '../stores/viewportStore';
 import { useThemeStore } from '../stores/themeStore';
+import i18n from '../i18n';
 import type { ViewportRenderer } from '../viewport/renderer';
 
 interface MockRenderer {
   setShowGrid: Mock;
   setShowAxis: Mock;
+  setPerfOverlay: Mock;
   setDimension: Mock;
   setViewMode: Mock;
   resetCamera: Mock;
@@ -20,6 +22,7 @@ function makeRenderer(): MockRenderer {
   return {
     setShowGrid: vi.fn(),
     setShowAxis: vi.fn(),
+    setPerfOverlay: vi.fn(),
     setDimension: vi.fn(),
     setViewMode: vi.fn(),
     resetCamera: vi.fn(),
@@ -42,6 +45,7 @@ describe('useViewportSync', () => {
     useViewportStore.setState({
       showGrid: true,
       showAxis: true,
+      showPerfOverlay: false,
       dimension: '3d',
       viewMode: 'solid',
     });
@@ -62,6 +66,46 @@ describe('useViewportSync', () => {
     renderSync(renderer, 'loading');
     expect(renderer.setShowGrid).not.toHaveBeenCalled();
     expect(renderer.setDimension).not.toHaveBeenCalled();
+    expect(renderer.setPerfOverlay).not.toHaveBeenCalled();
+  });
+
+  it('pushes the frame-timings switch and the interface language to the renderer when ready', () => {
+    const renderer = makeRenderer();
+    renderSync(renderer, 'ready');
+    expect(renderer.setPerfOverlay).toHaveBeenCalledWith(false, { locale: 'zh' });
+  });
+
+  it('turns the frame-timings overlay on and off as the store toggles it', () => {
+    const renderer = makeRenderer();
+    const ref = createRef<ViewportRenderer | null>();
+    ref.current = renderer as unknown as ViewportRenderer;
+    const { rerender } = renderHook(() => useViewportSync(ref, 'ready'));
+
+    act(() => {
+      useViewportStore.setState({ showPerfOverlay: true });
+    });
+    rerender();
+    expect(renderer.setPerfOverlay).toHaveBeenLastCalledWith(true, { locale: 'zh' });
+
+    act(() => {
+      useViewportStore.setState({ showPerfOverlay: false });
+    });
+    rerender();
+    expect(renderer.setPerfOverlay).toHaveBeenLastCalledWith(false, { locale: 'zh' });
+  });
+
+  it('re-labels the frame-timings overlay when the interface language changes', async () => {
+    const renderer = makeRenderer();
+    renderSync(renderer, 'ready');
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+
+    expect(renderer.setPerfOverlay).toHaveBeenLastCalledWith(false, { locale: 'en' });
+    await act(async () => {
+      await i18n.changeLanguage('zh');
+    });
   });
 
   it('is a no-op when the renderer ref is null', () => {

@@ -9,6 +9,8 @@ export interface ModeViewSlice {
   showAxis: boolean;
   showHoverHighlight: boolean;
   showRoadLinks: boolean;
+  /** Frame-timings overlay (GPU / CPU ms per frame). Session-only: it keeps the render loop drawing. */
+  showPerfOverlay: boolean;
   editMode: ActiveMode;
   selectionMode: SelectionMode;
   viewMode: ViewMode;
@@ -21,6 +23,7 @@ export interface ModeViewSlice {
   toggleAxis: () => void;
   toggleHoverHighlight: () => void;
   toggleRoadLinks: () => void;
+  togglePerfOverlay: () => void;
   setEditMode: (m: ActiveMode) => void;
   setSelectionMode: (mode: SelectionMode) => void;
   setViewMode: (m: ViewMode) => void;
@@ -40,6 +43,7 @@ export const createModeViewSlice: StateCreator<EditorViewState, [], [], ModeView
     showAxis: prefs.showAxis ?? true,
     showHoverHighlight: false,
     showRoadLinks: false,
+    showPerfOverlay: false,
     editMode: 'default',
     selectionMode: prefs.selectionMode ?? 'road',
     viewMode: prefs.viewMode ?? 'solid',
@@ -53,6 +57,7 @@ export const createModeViewSlice: StateCreator<EditorViewState, [], [], ModeView
     toggleAxis: () => set((state) => { const showAxis = !state.showAxis; savePrefs({ showAxis }); return { showAxis }; }),
     toggleHoverHighlight: () => set((state) => ({ showHoverHighlight: !state.showHoverHighlight })),
     toggleRoadLinks: () => set((state) => ({ showRoadLinks: !state.showRoadLinks })),
+    togglePerfOverlay: () => set((state) => ({ showPerfOverlay: !state.showPerfOverlay })),
     setEditMode: (editMode) => set({ editMode }),
     setSelectionMode: (selectionMode) => { set({ selectionMode }); savePrefs({ selectionMode }); },
     setViewMode: (viewMode) => { set({ viewMode }); savePrefs({ viewMode }); },

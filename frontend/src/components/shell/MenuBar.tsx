@@ -101,6 +101,7 @@ export function MenuBar({
     showGrid,
     showAxis,
     showHoverHighlight,
+    showPerfOverlay,
     dimension,
     snapEnabled,
     measureMode,
@@ -110,6 +111,7 @@ export function MenuBar({
     toggleLeftPanel,
     toggleRightPanel,
     toggleTemplatePanel,
+    togglePerfOverlay,
   } = useViewportStore();
 
   const { theme, toggleTheme } = useThemeStore();
@@ -406,6 +408,7 @@ export function MenuBar({
                 showGrid={showGrid}
                 showAxis={showAxis}
                 showHoverHighlight={showHoverHighlight}
+                showPerfOverlay={showPerfOverlay}
                 leftCollapsed={layout.leftCollapsed}
                 rightCollapsed={layout.rightCollapsed}
                 templatePanelCollapsed={layout.templatePanelCollapsed}
@@ -417,6 +420,7 @@ export function MenuBar({
                 onToggleGrid={handleToggleGrid}
                 onToggleAxis={handleToggleAxis}
                 onToggleHoverHighlight={handleToggleHoverHighlight}
+                onTogglePerfOverlay={togglePerfOverlay}
                 onToggleLeftPanel={toggleLeftPanel}
                 onToggleRightPanel={toggleRightPanel}
                 onToggleTemplatePanel={toggleTemplatePanel}

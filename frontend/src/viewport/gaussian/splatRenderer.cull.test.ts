@@ -130,6 +130,72 @@ describe("SplatRenderer GPU sort frustum culling", () => {
     expect(staging.destroy).toHaveBeenCalledTimes(1);
   });
 
+  it("reads the drawn count from the GPU sort's draw arguments", async () => {
+    const r = makeRenderer();
+    r.onCamera(camera, "3d", 50, 800, 600);
+    r.sortGpu({} as GPUCommandEncoder);
+
+    expect(await r.readDrawnCount()).toBe(1234);
+  });
+
+  it("reads the drawn count even when a newer sort is encoded while the readback is in flight", async () => {
+    const gpu = device();
+    const renderer = makeRenderer(gpu);
+    renderer.onCamera(camera, "3d", 50, 800, 600);
+    renderer.sortGpu({} as GPUCommandEncoder);
+    let finishMapping!: () => void;
+    const mapping = new Promise<void>((resolve) => { finishMapping = resolve; });
+    const staging = {
+      mapAsync: vi.fn(() => mapping),
+      getMappedRange: () => new Uint32Array([4, 1234, 0, 0]).buffer,
+      unmap: vi.fn(),
+      destroy: vi.fn(),
+    };
+    vi.spyOn(gpu, "createBuffer").mockReturnValue(staging as unknown as GPUBuffer);
+
+    const strict = renderer.readVisibleCount();
+    const drawn = renderer.readDrawnCount();
+    // the camera keeps moving, so the next frame sorts again before the copy has come back
+    now += 1000;
+    renderer.onCamera(camera, "3d", 50, 1600, 600);
+    renderer.sortGpu({} as GPUCommandEncoder);
+    finishMapping();
+
+    // the budget feedback must not steer on an outdated count; a display can show it
+    expect(await strict).toBeNull();
+    expect(await drawn).toBe(1234);
+  });
+
+  it("should share an unfinished drawn-count readback", async () => {
+    const gpu = device();
+    const renderer = makeRenderer(gpu);
+    renderer.onCamera(camera, "3d", 50, 800, 600);
+    renderer.sortGpu({} as GPUCommandEncoder);
+    let finishMapping!: () => void;
+    const mapping = new Promise<void>((resolve) => { finishMapping = resolve; });
+    const staging = {
+      mapAsync: vi.fn(() => mapping),
+      getMappedRange: () => new Uint32Array([4, 1234, 0, 0]).buffer,
+      unmap: vi.fn(),
+      destroy: vi.fn(),
+    };
+    vi.spyOn(gpu, "createBuffer").mockReturnValue(staging as unknown as GPUBuffer);
+
+    const requests = [renderer.readDrawnCount(), renderer.readDrawnCount(), renderer.readDrawnCount()];
+    expect(gpu.queue.submit).toHaveBeenCalledTimes(1);
+    finishMapping();
+
+    expect(await Promise.all(requests)).toEqual([1234, 1234, 1234]);
+    expect(staging.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports the CPU sort's visible prefix as the drawn count while the GPU sort is off", async () => {
+    const r = makeRenderer();
+    r.setGpuSort(false);
+
+    expect(await r.readDrawnCount()).toBe(4);
+  });
+
   it("should destroy failed readback buffers and allow another readback", async () => {
     const gpu = device();
     const renderer = makeRenderer(gpu);

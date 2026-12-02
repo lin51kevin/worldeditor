@@ -4,6 +4,7 @@ import type { GisCoord, PlatformService, Project, Road, UtmCoord } from '../../s
 import { useProjectStore } from '../../stores/projectStore';
 import { useRecentFilesStore } from '../../stores/recentFilesStore';
 import { usePluginContribStore } from '../../stores/pluginContribStore';
+import { useViewportStore } from '../../stores/viewportStore';
 import { getPlatformService } from '../../services';
 import { emitViewportEvent } from '../../viewport/viewportEvents';
 import { showAlert, showConfirm, showPrompt } from '../../utils/dialog';
@@ -241,6 +242,19 @@ describe('MenuBar', () => {
     fireEvent.click(hamburger);
     fireEvent.mouseDown(document.body);
     expect(screen.queryByText('新建')).not.toBeInTheDocument();
+  });
+
+  it('toggles the frame-timings overlay from the View menu', () => {
+    act(() => {
+      useViewportStore.setState({ showPerfOverlay: false });
+    });
+    render(<MenuBar />);
+
+    fireEvent.click(screen.getByTitle('文件'));
+    fireEvent.click(screen.getByText('视图'));
+    fireEvent.click(screen.getByText('帧耗时'));
+
+    expect(useViewportStore.getState().showPerfOverlay).toBe(true);
   });
 
   it('shows disabled and enabled file actions based on project state', () => {

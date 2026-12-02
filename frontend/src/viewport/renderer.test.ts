@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ViewportRenderer, computeGroundPanOffset, resolveMouseDragAction } from './renderer';
+import type { PerfOverlayController } from './rendererPerf';
 
 describe('resolveMouseDragAction', () => {
   it('maps plain left-button drag to pan', () => {
@@ -133,5 +134,150 @@ describe('ViewportRenderer.render() frame stats', () => {
 
     expect(renderer.getRenderStats().fps).toBeCloseTo(50, 0);
     expect(renderer.getRenderStats().lastRenderTs).toBeGreaterThan(0);
+  });
+});
+
+describe('ViewportRenderer.setPerfOverlay()', () => {
+  type Internals = Record<string, unknown>;
+  const asInternals = (r: ViewportRenderer) => r as unknown as Internals;
+  const overlayRoot = () => document.getElementById('we-perf-overlay');
+  let frames: FrameRequestCallback[];
+
+  beforeEach(() => {
+    frames = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  });
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function makeRenderer() {
+    const renderer = new ViewportRenderer();
+    const renderFrame = vi.fn();
+    const device = {
+      features: new Set(['timestamp-query']),
+      createQuerySet: vi.fn(() => ({ destroy: vi.fn() })),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      destroy: vi.fn(),
+    };
+    Object.assign(asInternals(renderer), { device, renderFrame });
+    return { renderer, renderFrame, device: device as unknown as GPUDevice };
+  }
+
+  it('should draw one frame when switched on, so the overlay has a first sample', () => {
+    const { renderer, renderFrame } = makeRenderer();
+
+    renderer.setPerfOverlay(true);
+
+    expect(renderFrame).toHaveBeenCalledTimes(1);
+  });
+
+  it('should not draw when switched off', () => {
+    const { renderer, renderFrame } = makeRenderer();
+
+    renderer.setPerfOverlay(false);
+
+    expect(renderFrame).not.toHaveBeenCalled();
+  });
+
+  it('should wake a running render loop instead of drawing directly', () => {
+    const { renderer, renderFrame } = makeRenderer();
+    const wakeUp = vi.fn();
+    Object.assign(asInternals(renderer), { renderLoop: { wakeUp } });
+
+    renderer.setPerfOverlay(true);
+
+    expect(wakeUp).toHaveBeenCalledTimes(1);
+    expect(renderFrame).not.toHaveBeenCalled();
+  });
+
+  it('should be harmless before the renderer has a device', () => {
+    const renderer = new ViewportRenderer();
+
+    expect(() => renderer.setPerfOverlay(true)).not.toThrow();
+    expect(overlayRoot()).toBeNull();
+  });
+
+  it('should park the render loop once the scene is clean while the overlay is off', () => {
+    const { renderer, renderFrame } = makeRenderer();
+    renderer.start();
+
+    frames.shift()?.(0);
+    frames.shift()?.(16);
+
+    expect(renderFrame).toHaveBeenCalledTimes(1);
+    expect(frames).toHaveLength(0);
+  });
+
+  it('should keep the render loop drawing while the overlay is on', () => {
+    const { renderer, renderFrame } = makeRenderer();
+    renderer.start();
+    renderer.setPerfOverlay(true);
+    renderFrame.mockClear();
+
+    for (let i = 0; i < 5; i++) frames.shift()?.(i * 16);
+
+    expect(renderFrame).toHaveBeenCalledTimes(5);
+    expect(frames).toHaveLength(1);
+
+    renderer.setPerfOverlay(false);
+    frames.shift()?.(100);
+    expect(frames).toHaveLength(0);
+  });
+
+  it('should show the overlay once the renderer has a device and remove it on dispose', () => {
+    const { renderer, device } = makeRenderer();
+    const canvas = document.createElement('canvas');
+    document.body.appendChild(canvas);
+
+    renderer.setPerfOverlay(true);
+    expect(overlayRoot()).toBeNull();
+
+    // what init() does once the device and canvas exist
+    (asInternals(renderer).perf as PerfOverlayController).attach(device, canvas);
+    expect(overlayRoot()).not.toBeNull();
+
+    renderer.dispose();
+    expect(overlayRoot()).toBeNull();
+  });
+
+  it('should show the overlay in the language the host names', () => {
+    const { renderer, device } = makeRenderer();
+    const canvas = document.createElement('canvas');
+    document.body.appendChild(canvas);
+    (asInternals(renderer).perf as PerfOverlayController).attach(device, canvas);
+
+    renderer.setPerfOverlay(true, { locale: 'zh-CN' });
+    expect(overlayRoot()?.dataset.locale).toBe('zh');
+
+    renderer.setPerfOverlay(true, { locale: 'en' });
+    expect(overlayRoot()?.dataset.locale).toBe('en');
+  });
+
+  it('should tell the overlay how many splats the scene has loaded and draws, and how long a sort takes', async () => {
+    const { renderer } = makeRenderer();
+    const counts = asInternals(renderer).splatCounts as {
+      loaded(): { loaded: number; total: number };
+      drawn(): Promise<number | null>;
+      sortMs(): number | null;
+    };
+
+    // no scene yet
+    expect(counts.loaded()).toEqual({ loaded: 0, total: 0 });
+    expect(await counts.drawn()).toBeNull();
+    expect(counts.sortMs()).toBeNull();
+
+    const readDrawnCount = vi.fn(async () => 3);
+    Object.assign(asInternals(renderer), {
+      splatRenderer: { loadedCount: 5, uploadTotal: 9, readDrawnCount, sortMs: 3.2 },
+    });
+
+    expect(counts.loaded()).toEqual({ loaded: 5, total: 9 });
+    expect(await counts.drawn()).toBe(3);
+    expect(counts.sortMs()).toBe(3.2);
   });
 });

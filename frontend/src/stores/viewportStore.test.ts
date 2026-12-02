@@ -21,6 +21,7 @@ describe('viewportStore', () => {
       dimension: '3d',
       showGrid: true,
       showAxis: true,
+      showPerfOverlay: false,
       editMode: 'default',
       selectionMode: 'road',
       splineTemplateId: 'single',
@@ -103,6 +104,24 @@ describe('viewportStore', () => {
 
   it('showHoverHighlight defaults to false', () => {
     expect(useViewportStore.getState().showHoverHighlight).toBe(false);
+  });
+
+  it('showPerfOverlay defaults to false', () => {
+    expect(useViewportStore.getState().showPerfOverlay).toBe(false);
+  });
+
+  it('togglePerfOverlay flips showPerfOverlay', () => {
+    act(() => {
+      useViewportStore.getState().togglePerfOverlay();
+    });
+
+    expect(useViewportStore.getState().showPerfOverlay).toBe(true);
+
+    act(() => {
+      useViewportStore.getState().togglePerfOverlay();
+    });
+
+    expect(useViewportStore.getState().showPerfOverlay).toBe(false);
   });
 
   it('toggleHoverHighlight flips showHoverHighlight', () => {

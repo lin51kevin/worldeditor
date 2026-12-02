@@ -1,7 +1,8 @@
 /**
- * useViewportSync — sync editor view settings (grid, axis, dimension, viewMode, theme) to the renderer.
+ * useViewportSync — sync editor view settings (grid, axis, frame-timings overlay, dimension, viewMode, theme) to the renderer.
  */
 import { useEffect, type RefObject } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { ViewportRenderer } from '../viewport/renderer';
 import { useViewportStore } from '../stores/viewportStore';
 import { useThemeStore } from '../stores/themeStore';
@@ -11,8 +12,11 @@ export function useViewportSync(
   rendererRef: RefObject<ViewportRenderer | null>,
   status: 'loading' | 'ready' | 'unsupported',
 ) {
+  const { i18n } = useTranslation();
+  const language = i18n.language;
   const showGrid = useViewportStore((s) => s.showGrid);
   const showAxis = useViewportStore((s) => s.showAxis);
+  const showPerfOverlay = useViewportStore((s) => s.showPerfOverlay);
   const dimension = useViewportStore((s) => s.dimension);
   const viewMode = useViewportStore((s) => s.viewMode);
   const theme = useThemeStore((s) => s.theme);
@@ -23,6 +27,13 @@ export function useViewportSync(
     renderer.setShowGrid(showGrid);
     renderer.setShowAxis(showAxis);
   }, [showGrid, showAxis, status]);
+
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer || status !== 'ready') return;
+    // The overlay's texts follow the interface language.
+    renderer.setPerfOverlay(showPerfOverlay, { locale: language });
+  }, [showPerfOverlay, language, status, rendererRef]);
 
   useEffect(() => {
     const renderer = rendererRef.current;
