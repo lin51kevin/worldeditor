@@ -4,7 +4,7 @@
  * A scanned data root is expected to contain, per rendering variant
  * (`3dgs/` · `4dgs/` · `nurec/`):
  *  - `point_cloud.ply` — the static reconstructed scene,
- *  - `road_mesh.ply`   — the road surface,
+ *  - `road_mesh.ply` / `road_mesh.glb` — the road surface,
  *  - a trajectory `*.csv`,
  * and an `assets/` folder of opponent / ego model PLYs, each optionally paired
  * with a same-directory thumbnail image (matched by base name, else the first
@@ -20,7 +20,7 @@ import type { PlyCandidate, ScanResult, ScanEntity } from '../stores/trajectoryC
 import { parseTraj } from '../plugins/npc-actors';
 
 /** Extensions collected by a scan (models, thumbnails, trajectories). */
-export const SCAN_EXTENSIONS = ['ply', 'csv', 'png', 'jpg', 'jpeg', 'webp'];
+export const SCAN_EXTENSIONS = ['ply', 'glb', 'csv', 'png', 'jpg', 'jpeg', 'webp'];
 
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
 const EMPTY_SCAN: ScanResult = { npcs: [], scenes: [], roads: [], trajectories: [] };
@@ -95,6 +95,8 @@ function classify(files: RawFile[], root: string, toThumbUrl: (f: RawFile) => st
 
     if (ext === 'csv') {
       result.trajectories.push(candidate);
+    } else if (ext === 'glb') {
+      if (base === 'road_mesh.glb') result.roads.push(candidate);
     } else if (ext !== 'ply') {
       continue; // images handled via imagesByDir
     } else if (base === 'point_cloud.ply') {

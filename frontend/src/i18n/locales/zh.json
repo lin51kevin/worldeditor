@@ -981,7 +981,7 @@
       "replacePly": "替换 {{id}} 的 PLY",
       "remove": "删除 {{id}} 的映射",
       "scene": "场景与轨迹",
-      "scenePly": "静态场景 PLY",
+      "scenePly": "静态场景",
       "import": "导入配置",
       "export": "导出配置",
       "apply": "应用",

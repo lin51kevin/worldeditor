@@ -31,7 +31,7 @@ import { smoothFollowPose, type FollowPose } from './trajectoryFollow';
 import {
   loadActorModels,
   actorModelIds,
-  buildSceneSplat,
+  buildSceneContent,
   uploadActorModelsToGpu,
   buildActorInstances,
 } from './trajectoryActorModels';
@@ -470,8 +470,9 @@ export function stopTrajectory(): void {
   // Clear the static-scene point cloud / Gaussian splats and the cached actor
   // models, and close the config panel — closing must wipe everything, not just
   // the trajectory ribbons/boxes.
-  getViewportRenderer()?.clearGaussianSplats();
-  getViewportRenderer()?.clearActorSplatInstances();
+  const renderer = getViewportRenderer();
+  if (renderer) clearStaticScene(renderer);
+  renderer?.clearActorSplatInstances();
   const config = useTrajectoryConfigStore.getState();
   config.clearLoadedModels();
   config.toggleConfigOpen(false);
@@ -494,18 +495,32 @@ export async function refreshActorModels(filter?: (actorId: string) => boolean):
 }
 
 /**
- * Load the configured static-scene PLY into the scene Gaussian renderer (or
- * clear it when none is configured). Independent of the actor models.
+ * Load the configured static scene (Gaussian PLY, road mesh PLY or GLB) into the
+ * renderer, replacing whatever static scene was shown before (or clear it when
+ * none is configured). Independent of the actor models.
  */
 export async function applySceneModel(): Promise<void> {
   const renderer = getViewportRenderer();
   if (!renderer) return;
-  const scene = await buildSceneSplat();
-  if (scene && scene.buffer.length > 0) {
-    renderer.uploadGaussianSplats(scene.buffer, scene.shDegree, GAUSSIAN_SPLAT_LAYOUT_VERSION);
+  const scene = await buildSceneContent();
+  clearStaticScene(renderer);
+  if (!scene) return;
+  if (scene.kind === 'splat') {
+    if (scene.buffer.length > 0) {
+      renderer.uploadGaussianSplats(scene.buffer, scene.shDegree, GAUSSIAN_SPLAT_LAYOUT_VERSION);
+    }
+  } else if (scene.kind === 'mesh') {
+    renderer.uploadGroundMeshIndexed(scene.vertices, scene.indices);
   } else {
-    renderer.clearGaussianSplats();
+    renderer.uploadPointCloudVertices(scene.vertices);
   }
+}
+
+/** Remove every static-scene layer (splats, ground mesh, point cloud). */
+function clearStaticScene(renderer: NonNullable<ReturnType<typeof getViewportRenderer>>): void {
+  renderer.clearGaussianSplats();
+  renderer.clearGroundMesh();
+  renderer.uploadPointCloudVertices(new Float32Array(0));
 }
 
 /**

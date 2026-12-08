@@ -981,7 +981,7 @@
       "replacePly": "Replace PLY for {{id}}",
       "remove": "Remove mapping for {{id}}",
       "scene": "Scene & Trajectory",
-      "scenePly": "Static Scene PLY",
+      "scenePly": "Static Scene",
       "import": "Import Config",
       "export": "Export Config",
       "apply": "Apply",

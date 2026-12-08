@@ -47,6 +47,17 @@ describe('classifyWebFiles', () => {
     expect(scan.npcs[0]!.thumbnail).toBe('blob:thumb');
   });
 
+  it('classifies road_mesh.glb as a road and ignores other glb files', async () => {
+    const { scan } = await classifyWebFiles(
+      fileList([
+        fakeFile('root/3dgs/road_mesh.glb'),
+        fakeFile('root/assets/car.glb'),
+      ]),
+    );
+    expect(scan.roads.map((c) => c.name)).toEqual(['root/3dgs/road_mesh.glb']);
+    expect(scan.npcs).toHaveLength(0);
+  });
+
   it('matches a thumbnail in the same directory by base name', async () => {
     const { scan } = await classifyWebFiles(
       fileList([

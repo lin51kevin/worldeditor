@@ -33,6 +33,8 @@ import { interpPose, isEntityActiveAt } from '../plugins/npc-actors';
 import type { TrajData } from '../plugins/npc-actors';
 import type { ActorInstance } from './gaussian/actorSplatInstancer';
 import { getViewportRenderer } from './viewportRef';
+import { parseGlbMesh, isGlb } from './glbMesh';
+import { parsePlyMesh } from './plyMesh';
 
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -41,6 +43,9 @@ const ACTOR_SPLAT_BUDGET = 200_000;
 
 /** Static-scene splat budget (bounds memory / upload for the reconstruction). */
 const SCENE_SPLAT_BUDGET = 4_000_000;
+
+/** Header bytes read to classify a PLY (matches the native `ply_is_gaussian` probe). */
+const PLY_PROBE_BYTES = 64 * 1024;
 
 /** Band-0 stride (words per splat) shared by every unified actor model. */
 const BAND0_STRIDE = splatStrideForDegree(0);
@@ -152,12 +157,43 @@ export async function loadActorModels(filter?: (actorId: string) => boolean): Pr
   );
 }
 
+/** The configured static scene, resolved to the renderer upload it needs. */
+export type SceneContent =
+  | { kind: 'splat'; buffer: Uint32Array; shDegree: number }
+  | { kind: 'mesh'; vertices: Float32Array; indices: Uint32Array }
+  | { kind: 'points'; vertices: Float32Array };
+
+/** Bytes of a candidate file (desktop: filesystem, web: picked `File`). */
+async function readCandidateBytes(candidate: PlyCandidate): Promise<Uint8Array> {
+  if (candidate.path) {
+    const { readFile } = await import('@tauri-apps/plugin-fs');
+    return readFile(candidate.path);
+  }
+  if (candidate.file) return new Uint8Array(await candidate.file.arrayBuffer());
+  throw new Error(`Candidate ${candidate.name} has neither a path nor file handle`);
+}
+
+/** Header-only probe so a multi-GB splat PLY is never read whole just to classify it. */
+async function isGaussianCandidate(candidate: PlyCandidate): Promise<boolean> {
+  if (candidate.path) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<boolean>('ply_is_gaussian', { path: candidate.path });
+  }
+  if (candidate.file) {
+    const head = await candidate.file.slice(0, PLY_PROBE_BYTES).arrayBuffer();
+    return isGaussianPly(new Uint8Array(head));
+  }
+  throw new Error(`Candidate ${candidate.name} has neither a path nor file handle`);
+}
+
 /**
- * Load the configured static-scene PLY and return it as a world-placed splat
- * buffer (positions shifted back to absolute coordinates so it aligns with the
- * trajectory), or `null` when no scene is configured / resolvable.
+ * Load the configured static scene, or `null` when none is configured /
+ * resolvable. Gaussian PLYs become world-placed splats (positions shifted back
+ * to absolute coordinates so they align with the trajectory); `.glb` and plain
+ * PLYs are kept in their stored coordinates and rendered as a ground mesh (or,
+ * for a PLY without faces, a coloured point cloud).
  */
-export async function buildSceneSplat(): Promise<{ buffer: Uint32Array; shDegree: number } | null> {
+export async function buildSceneContent(): Promise<SceneContent | null> {
   const { scenePly } = useTrajectoryConfigStore.getState();
   if (!scenePly) return null;
   const candidate = candidateByKey(scenePly);
@@ -165,10 +201,25 @@ export async function buildSceneSplat(): Promise<{ buffer: Uint32Array; shDegree
     console.warn(`[trajModels] No scanned candidate for scene key "${scenePly}"`);
     return null;
   }
-  const raw = await loadRawSplat(candidate, SCENE_SPLAT_BUDGET);
-  const stride = splatStrideForDegree(raw.shDegree);
-  const world = shiftSplatOrigin(raw.buffer, stride, raw.origin);
-  return { buffer: world, shDegree: raw.shDegree };
+
+  if (/\.glb$/i.test(candidate.name)) {
+    const bytes = await readCandidateBytes(candidate);
+    if (!isGlb(bytes)) throw new Error(`${candidate.name} is not a valid GLB`);
+    const mesh = parseGlbMesh(bytes);
+    return { kind: 'mesh', vertices: mesh.vertices, indices: mesh.indices };
+  }
+
+  if (await isGaussianCandidate(candidate)) {
+    const raw = await loadRawSplat(candidate, SCENE_SPLAT_BUDGET);
+    const stride = splatStrideForDegree(raw.shDegree);
+    const world = shiftSplatOrigin(raw.buffer, stride, raw.origin);
+    return { kind: 'splat', buffer: world, shDegree: raw.shDegree };
+  }
+
+  const mesh = parsePlyMesh(await readCandidateBytes(candidate));
+  return mesh.indices
+    ? { kind: 'mesh', vertices: mesh.vertices, indices: mesh.indices }
+    : { kind: 'points', vertices: mesh.vertices };
 }
 
 /** Whether any actor currently has a loaded splat model. */

@@ -96,4 +96,25 @@ describe('TrajectoryConfigPanel', () => {
     fireEvent.click(screen.getByLabelText('删除 npc_1 的映射'));
     expect('npc_1' in useTrajectoryConfigStore.getState().actorModels).toBe(false);
   });
+
+  it('lists point cloud and road mesh files in the static scene dropdown', () => {
+    loadTrajectory();
+    act(() => {
+      useTrajectoryConfigStore.getState().toggleConfigOpen(true);
+      useTrajectoryConfigStore.getState().setScan({
+        npcs: [],
+        scenes: [{ key: 'pc', name: 'point_cloud/point_cloud.ply' }],
+        roads: [
+          { key: 'rp', name: 'road_mesh.ply' },
+          { key: 'rg', name: 'road_mesh.glb' },
+        ],
+        trajectories: [],
+      });
+    });
+    render(<TrajectoryConfigPanel />);
+
+    const select = screen.getByLabelText('静态场景') as HTMLSelectElement;
+    const values = Array.from(select.options).map((o) => o.value);
+    expect(values).toEqual(['', 'pc', 'rp', 'rg']);
+  });
 });

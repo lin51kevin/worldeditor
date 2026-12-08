@@ -168,10 +168,13 @@ export function TrajectoryConfigPanel() {
     setApplying('scene');
     try {
       await applySceneModel();
+    } catch (err) {
+      console.error('[trajConfig] apply scene failed:', err);
+      void showAlert(err instanceof Error ? err.message : String(err), t('dialog.errorTitle', 'Error'));
     } finally {
       setApplying(null);
     }
-  }, []);
+  }, [t]);
 
   const handleExport = useCallback(async () => {
     const config = exportConfig();
@@ -387,7 +390,7 @@ export function TrajectoryConfigPanel() {
                 aria-label={t('trajectory.config.scenePly')}
               >
                 <option value="">{t('trajectory.config.none')}</option>
-                {scan.scenes.map((c) => (
+                {[...scan.scenes, ...scan.roads].map((c) => (
                   <option key={c.key} value={c.key}>{c.name}</option>
                 ))}
               </select>
