@@ -20,6 +20,7 @@ function makeDevice(): {
     dispatchWorkgroups: (x: number, y = 1) => {
       dispatches.push({ x, y });
     },
+    dispatchWorkgroupsIndirect: () => undefined,
     end: () => undefined,
   };
   const device = {
@@ -269,6 +270,7 @@ describe("GpuSplatSorter visible-only sorting", () => {
   function makeOrderedDevice() {
     const order: string[] = [];
     const dispatchSizes: Array<{ entry: string; x: number; y: number }> = [];
+    const indirectEntries: string[] = [];
     let current = "";
     const pass = {
       setPipeline: (p: { entry: string }) => {
@@ -278,6 +280,9 @@ describe("GpuSplatSorter visible-only sorting", () => {
       setBindGroup: () => undefined,
       dispatchWorkgroups: (x: number, y = 1) => {
         dispatchSizes.push({ entry: current, x, y });
+      },
+      dispatchWorkgroupsIndirect: () => {
+        indirectEntries.push(current);
       },
       end: () => undefined,
     };
@@ -292,7 +297,7 @@ describe("GpuSplatSorter visible-only sorting", () => {
       queue: { writeBuffer: () => undefined },
       createCommandEncoder: () => ({ beginComputePass: () => pass }),
     } as unknown as GPUDevice;
-    return { device, order, dispatchSizes };
+    return { device, order, dispatchSizes, indirectEntries };
   }
 
   function run(count: number) {
@@ -327,11 +332,11 @@ describe("GpuSplatSorter visible-only sorting", () => {
     expect(d.x * d.y).toBe(Math.ceil(5000 / 256));
   });
 
-  it("sizes the radix passes for the worst case and lets the GPU shrink them", () => {
-    const { dispatchSizes } = run(5000);
-    for (const d of dispatchSizes.filter((x) => x.entry === "histogram" || x.entry === "scatter")) {
-      expect(d.x * d.y).toBe(Math.ceil(5000 / 256));
-    }
+  it("sizes the radix passes from the GPU's own survivor count", () => {
+    const { dispatchSizes, indirectEntries } = run(5000);
+    expect(dispatchSizes.filter((x) => x.entry === "histogram" || x.entry === "scatter")).toHaveLength(0);
+    expect(indirectEntries.filter((e) => e === "histogram")).toHaveLength(3);
+    expect(indirectEntries.filter((e) => e === "scatter")).toHaveLength(3);
   });
 });
 

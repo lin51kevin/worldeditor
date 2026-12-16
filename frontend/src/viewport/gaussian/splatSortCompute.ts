@@ -40,8 +40,10 @@
  * ## Dynamic sizes
  * The survivor count is only known on the GPU, so the radix passes' element
  * count, group count and the scan lengths live in storage buffers written by the
- * size pass. Dispatches stay sized for the worst case (every splat visible); the
- * workgroups beyond the real size return immediately.
+ * size pass. The same pass writes the exact workgroup counts of the radix and scan
+ * dispatches ({@link DISPATCH_SLOT}), which are issued indirectly, so a sort of a few
+ * million survivors does not pay to launch (and immediately retire) the workgroups a
+ * worst-case cloud would need.
  *
  * ## Culling (lossless)
  * Culled splats are exactly the set the vertex stage already discards, so nothing
@@ -121,6 +123,15 @@ export interface SplatSortCull {
    */
   readonly thinTau?: number;
 }
+
+/** Byte stride of one indirect-dispatch record (x, y, z, pad). */
+const DISPATCH_RECORD_BYTES = 16;
+/**
+ * Records of the GPU-written indirect dispatch buffer: the radix passes' workgroup count and the
+ * levels of the histogram scan, all sized for THIS frame's survivors instead of the whole cloud.
+ */
+const DISPATCH_SLOT = { radix: 0, scan0: 1, scan1: 2, scan2: 3, add1: 4, add0: 5 } as const;
+const DISPATCH_RECORDS = 6;
 
 const ceilDiv = (a: number, b: number): number => Math.floor((a + b - 1) / b);
 
@@ -238,6 +249,14 @@ const DYN_SHADER = /* wgsl */ `
 @group(0) @binding(2) var<storage, read_write> n_hist : array<u32>;
 @group(0) @binding(3) var<storage, read_write> n_nb0 : array<u32>;
 @group(0) @binding(4) var<storage, read_write> n_nb1 : array<u32>;
+// Exact dispatch sizes (x, y, z, pad) for this frame's survivors, one record per {@link DISPATCH_SLOT}.
+@group(0) @binding(5) var<storage, read_write> dispatch_args : array<u32>;
+fn put_grid(slot : u32, n : u32) {
+  dispatch_args[slot * 4u] = min(n, ${MAX_WORKGROUPS_PER_DIM}u);
+  dispatch_args[slot * 4u + 1u] = max(1u, (n + ${MAX_WORKGROUPS_PER_DIM - 1}u) / ${MAX_WORKGROUPS_PER_DIM}u);
+  dispatch_args[slot * 4u + 2u] = 1u;
+  dispatch_args[slot * 4u + 3u] = 0u;
+}
 @compute @workgroup_size(1)
 fn dyn_params() {
   let m = draw_args[1];
@@ -245,11 +264,18 @@ fn dyn_params() {
   let hist_len = groups * ${RADIX}u;
   let nb0 = (hist_len + ${SCAN_BLOCK - 1}u) / ${SCAN_BLOCK}u;
   let nb1 = (nb0 + ${SCAN_BLOCK - 1}u) / ${SCAN_BLOCK}u;
+  let nb2 = (nb1 + ${SCAN_BLOCK - 1}u) / ${SCAN_BLOCK}u;
   radix_dyn[0] = m;
   radix_dyn[1] = groups;
   n_hist[0] = hist_len;
   n_nb0[0] = nb0;
   n_nb1[0] = nb1;
+  put_grid(${DISPATCH_SLOT.radix}u, groups);
+  put_grid(${DISPATCH_SLOT.scan0}u, nb0);
+  put_grid(${DISPATCH_SLOT.scan1}u, nb1);
+  put_grid(${DISPATCH_SLOT.scan2}u, nb2);
+  put_grid(${DISPATCH_SLOT.add1}u, (nb0 + ${WORKGROUP_SIZE - 1}u) / ${WORKGROUP_SIZE}u);
+  put_grid(${DISPATCH_SLOT.add0}u, (hist_len + ${WORKGROUP_SIZE - 1}u) / ${WORKGROUP_SIZE}u);
 }`;
 
 const HIST_SHADER = /* wgsl */ `
@@ -381,6 +407,111 @@ fn add_offsets(@builtin(local_invocation_id) lid : vec3<u32>, @builtin(workgroup
 
 const DEPTH_PARAMS_SIZE = 48;
 
+/** Most compute passes one sort can encode while profiling (key + scans + compaction + 3 radix rounds). */
+const MAX_PROFILED_PASSES = 64;
+
+/**
+ * Debug aid: with `globalThis.__splatSortStageProfile = true` every compute pass of a sort is timed
+ * with its own timestamp pair and the per-stage totals are logged about once a second. Inert on
+ * devices without `timestamp-query`.
+ */
+class SortStageProfiler {
+  private readonly querySet: GPUQuerySet;
+  private readonly resolveBuffer: GPUBuffer;
+  private readonly readBuffer: GPUBuffer;
+  private labels: string[] = [];
+  private pending = false;
+  private lastLog = 0;
+  private readonly totals = new Map<string, number>();
+  private samples = 0;
+
+  constructor(device: GPUDevice) {
+    this.querySet = device.createQuerySet({ type: "timestamp", count: MAX_PROFILED_PASSES * 2 });
+    const bytes = MAX_PROFILED_PASSES * 2 * 8;
+    this.resolveBuffer = device.createBuffer({
+      size: bytes,
+      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+    });
+    this.readBuffer = device.createBuffer({
+      size: bytes,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+  }
+
+  static wanted(device: GPUDevice): boolean {
+    const flag = (globalThis as { __splatSortStageProfile?: boolean }).__splatSortStageProfile;
+    return flag === true && !!device.features?.has?.("timestamp-query");
+  }
+
+  /** Whether a previous sort's readback is still in flight (one profiled sort at a time). */
+  get busy(): boolean {
+    return this.pending;
+  }
+
+  begin(): void {
+    this.labels = [];
+  }
+
+  /** Timestamp writes for the next pass, or `undefined` once the query set is full. */
+  next(label: string): GPUComputePassTimestampWrites | undefined {
+    const index = this.labels.length;
+    if (index >= MAX_PROFILED_PASSES) return undefined;
+    this.labels.push(label);
+    return {
+      querySet: this.querySet,
+      beginningOfPassWriteIndex: index * 2,
+      endOfPassWriteIndex: index * 2 + 1,
+    };
+  }
+
+  end(encoder: GPUCommandEncoder): void {
+    const n = this.labels.length;
+    if (n === 0) return;
+    this.pending = true;
+    encoder.resolveQuerySet(this.querySet, 0, n * 2, this.resolveBuffer, 0);
+    encoder.copyBufferToBuffer(this.resolveBuffer, 0, this.readBuffer, 0, n * 16);
+    const labels = this.labels;
+    setTimeout(() => void this.read(labels), 0);
+  }
+
+  private async read(labels: string[]): Promise<void> {
+    try {
+      await this.readBuffer.mapAsync(1 /* GPUMapMode.READ */);
+      const stamps = new BigUint64Array(this.readBuffer.getMappedRange(0, labels.length * 16).slice(0));
+      this.readBuffer.unmap();
+      for (let i = 0; i < labels.length; i++) {
+        const ms = Number(stamps[i * 2 + 1]! - stamps[i * 2]!) / 1e6;
+        if (ms >= 0 && Number.isFinite(ms)) {
+          this.totals.set(labels[i]!, (this.totals.get(labels[i]!) ?? 0) + ms);
+        }
+      }
+      this.samples++;
+      const now = performance.now();
+      if (now - this.lastLog >= 1000) {
+        const parts = [...this.totals].map(([k, v]) => `${k}=${(v / this.samples).toFixed(2)}`);
+        (globalThis as { __splatSortStages?: unknown }).__splatSortStages = {
+          sorts: this.samples,
+          ms: Object.fromEntries([...this.totals].map(([k, v]) => [k, +(v / this.samples).toFixed(3)])),
+        };
+        console.info(`[Splat:sortStages] avg ms over ${this.samples} sorts: ${parts.join(" ")}`);
+        this.totals.clear();
+        this.samples = 0;
+        this.lastLog = now;
+      }
+    } catch {
+      // Diagnostic only.
+    } finally {
+      this.pending = false;
+    }
+  }
+
+  dispose(): void {
+    this.querySet.destroy();
+    this.resolveBuffer.destroy();
+    this.readBuffer.destroy();
+  }
+}
+
 interface SortPipelines {
   readonly init: GPUComputePipeline;
   readonly compact: GPUComputePipeline;
@@ -438,12 +569,18 @@ export class GpuSplatSorter {
   private histScan: ScanPlan | null = null;
   private countScan: ScanPlan | null = null;
   private dynBG: GPUBindGroup | null = null;
+  /** GPU-written indirect dispatch sizes of the radix stage ({@link DISPATCH_SLOT}). */
+  private dispatchArgs: GPUBuffer | null = null;
   private orderRef: GPUBuffer | null = null;
   private histBG: GPUBindGroup[] = [];
   private scatterBG: GPUBindGroup[] = [];
 
   private count = 0;
   private numGroups = 0;
+  /** Debug-only per-stage timing; created on the first sort while the flag is set. */
+  private stageProfiler: SortStageProfiler | null = null;
+  /** The profiler to encode this sort with, or `null` (flag off, no timestamps, or last readback pending). */
+  private activeProfiler: SortStageProfiler | null = null;
 
   constructor(private readonly device: GPUDevice) {}
 
@@ -607,6 +744,10 @@ export class GpuSplatSorter {
     // Rewritten by the size pass every sort.
     this.radixDyn = this.makeStorage(16);
     this.dynLengths = [0, 1, 2].map(() => this.makeStorage(16));
+    this.dispatchArgs = this.device.createBuffer({
+      size: DISPATCH_RECORDS * DISPATCH_RECORD_BYTES,
+      usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
     this.rParams = [];
     for (let p = 0; p < KEY_PASSES; p++) {
       this.rParams.push(this.makeUniform([count, p * 8, this.numGroups, 0]));
@@ -614,7 +755,12 @@ export class GpuSplatSorter {
 
     this.histScan = this.makeScanPlan(pipes, this.groupHist, this.histSums, this.dynLengths, histLen);
     this.countScan = this.makeScanPlan(pipes, this.wgCounts, this.countSums, this.countLengths, this.numGroups);
-    this.dynBG = this.bindGroup(pipes.dyn, [this.drawArgs, this.radixDyn, ...this.dynLengths]);
+    this.dynBG = this.bindGroup(pipes.dyn, [
+      this.drawArgs,
+      this.radixDyn,
+      ...this.dynLengths,
+      this.dispatchArgs,
+    ]);
   }
 
   /** (Re)build the bind groups that reference the external order buffer. */
@@ -641,24 +787,39 @@ export class GpuSplatSorter {
   }
 
   /** Encode an exclusive prefix scan described by `plan` (up to 3 levels). */
-  private encodeScan(encoder: GPUCommandEncoder, pipes: SortPipelines, plan: ScanPlan): void {
+  private encodeScan(
+    encoder: GPUCommandEncoder,
+    pipes: SortPipelines,
+    plan: ScanPlan,
+    label: string,
+    indirect = false,
+  ): void {
     // Each dependent step runs in its OWN compute pass: WebGPU only guarantees
     // storage visibility BETWEEN passes, not between dispatches within one pass.
-    const step = (pipeline: GPUComputePipeline, group: GPUBindGroup, groups: number): void => {
-      const pass = encoder.beginComputePass();
+    // `indirect` sizes every step from this frame's survivors (see DYN_SHADER); the passes stay
+    // encoded for the worst case, but the ones the data does not need dispatch zero workgroups.
+    const step = (
+      pipeline: GPUComputePipeline,
+      group: GPUBindGroup,
+      groups: number,
+      slot: number,
+    ): void => {
+      const timestampWrites = this.activeProfiler?.next(label);
+      const pass = encoder.beginComputePass(timestampWrites ? { timestampWrites } : undefined);
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, group);
-      dispatchLinear(pass, groups);
+      if (indirect) pass.dispatchWorkgroupsIndirect(this.dispatchArgs!, slot * DISPATCH_RECORD_BYTES);
+      else dispatchLinear(pass, groups);
       pass.end();
     };
-    step(pipes.scan, plan.level0, plan.nb0);
+    step(pipes.scan, plan.level0, plan.nb0, DISPATCH_SLOT.scan0);
     if (plan.nb0 > 1) {
-      step(pipes.scan, plan.level1, plan.nb1);
+      step(pipes.scan, plan.level1, plan.nb1, DISPATCH_SLOT.scan1);
       if (plan.nb1 > 1) {
-        step(pipes.scan, plan.level2, plan.nb2); // nb2 === 1 → level-1 sums fully scanned
-        step(pipes.add, plan.addLevel1, ceilDiv(plan.nb0, WORKGROUP_SIZE));
+        step(pipes.scan, plan.level2, plan.nb2, DISPATCH_SLOT.scan2); // nb2 === 1 → level-1 sums fully scanned
+        step(pipes.add, plan.addLevel1, ceilDiv(plan.nb0, WORKGROUP_SIZE), DISPATCH_SLOT.add1);
       }
-      step(pipes.add, plan.addLevel0, ceilDiv(plan.length, WORKGROUP_SIZE));
+      step(pipes.add, plan.addLevel0, ceilDiv(plan.length, WORKGROUP_SIZE), DISPATCH_SLOT.add0);
     }
   }
 
@@ -704,33 +865,46 @@ export class GpuSplatSorter {
     this.device.queue.writeBuffer(this.drawArgs!, 0, DRAW_ARGS_RESET);
 
     const groups = ceilDiv(active, WORKGROUP_SIZE);
+    const profiler =
+      SortStageProfiler.wanted(this.device) && !this.stageProfiler?.busy
+        ? (this.stageProfiler ??= new SortStageProfiler(this.device))
+        : null;
+    this.activeProfiler = profiler;
+    profiler?.begin();
     const run = (
+      label: string,
       pipeline: GPUComputePipeline,
       group: GPUBindGroup,
-      size: number | null,
+      size: number | null | "radix",
       stamp?: "begin" | "end",
     ): void => {
+      const profiled = profiler?.next(label);
       const pass = encoder.beginComputePass(
-        timestamps && stamp
-          ? {
-              timestampWrites: {
-                querySet: timestamps,
-                ...(stamp === "begin"
-                  ? { beginningOfPassWriteIndex: 0 }
-                  : { endOfPassWriteIndex: 1 }),
-              },
-            }
-          : undefined,
+        profiled
+          ? { timestampWrites: profiled }
+          : timestamps && stamp
+            ? {
+                timestampWrites: {
+                  querySet: timestamps,
+                  ...(stamp === "begin"
+                    ? { beginningOfPassWriteIndex: 0 }
+                    : { endOfPassWriteIndex: 1 }),
+                },
+              }
+            : undefined,
       );
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, group);
       if (size === null) pass.dispatchWorkgroups(1);
-      else dispatchLinear(pass, size);
+      else if (size === "radix") {
+        pass.dispatchWorkgroupsIndirect(this.dispatchArgs!, DISPATCH_SLOT.radix * DISPATCH_RECORD_BYTES);
+      } else dispatchLinear(pass, size);
       pass.end();
     };
 
     // Key pass. Needs the cloud's transform texture, so its bind group is built here, not in resize().
     run(
+      "key",
       pipes.init,
       this.device.createBindGroup({
         layout: pipes.init.getBindGroupLayout(0),
@@ -750,20 +924,23 @@ export class GpuSplatSorter {
 
     // Compact the survivors into pass 0's source buffer (scratch when KEY_PASSES
     // is odd, else the order buffer) so the final pass lands in `orderBuffer`.
-    this.encodeScan(encoder, pipes, this.countScan!);
+    this.encodeScan(encoder, pipes, this.countScan!, "countScan");
     const compactTarget = INIT_TO_SCRATCH ? this.scratch! : orderBuffer;
     run(
+      "compact",
       pipes.compact,
       this.bindGroup(pipes.compact, [this.depthParams!, this.keys, this.wgCounts!, compactTarget]),
       groups,
     );
-    run(pipes.dyn, this.dynBG!, null);
+    run("dyn", pipes.dyn, this.dynBG!, null);
 
     for (let p = 0; p < KEY_PASSES; p++) {
-      run(pipes.hist, this.histBG[p]!, this.numGroups);
-      this.encodeScan(encoder, pipes, this.histScan!);
-      run(pipes.scatter, this.scatterBG[p]!, this.numGroups, p === KEY_PASSES - 1 ? "end" : undefined);
+      run("hist", pipes.hist, this.histBG[p]!, "radix");
+      this.encodeScan(encoder, pipes, this.histScan!, "histScan", true);
+      run("scatter", pipes.scatter, this.scatterBG[p]!, "radix", p === KEY_PASSES - 1 ? "end" : undefined);
     }
+    profiler?.end(encoder);
+    this.activeProfiler = null;
     // Parity is chosen in ensureOrderBindGroups so the final pass lands in `orderBuffer`.
   }
 
@@ -793,6 +970,7 @@ export class GpuSplatSorter {
       this.depthParams,
       this.drawArgs,
       this.radixDyn,
+      this.dispatchArgs,
       ...this.histSums,
       ...this.countSums,
       ...this.dynLengths,
@@ -802,7 +980,7 @@ export class GpuSplatSorter {
       buf?.destroy();
     }
     this.keys = this.scratch = this.groupHist = this.wgCounts = null;
-    this.depthParams = this.drawArgs = this.radixDyn = null;
+    this.depthParams = this.drawArgs = this.radixDyn = this.dispatchArgs = null;
     this.histSums = [];
     this.countSums = [];
     this.dynLengths = [];
@@ -817,6 +995,8 @@ export class GpuSplatSorter {
 
   dispose(): void {
     this.releaseBuffers();
+    this.stageProfiler?.dispose();
+    this.stageProfiler = null;
     this.count = 0;
     this.pipelines = null;
   }
