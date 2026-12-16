@@ -49,13 +49,13 @@ describe("gpuSortIntervalMs", () => {
   describe("with a measured sort time", () => {
     it("re-sorts every display frame when the sort is cheap, whatever the cloud size", () => {
       expect(gpuSortIntervalMs(60_000_000, 2)).toBe(GPU_SORT_FAST_MIN_INTERVAL_MS);
-      expect(gpuSortIntervalMs(1_000, 4.5)).toBe(GPU_SORT_FAST_MIN_INTERVAL_MS);
+      expect(gpuSortIntervalMs(1_000, 3)).toBe(GPU_SORT_FAST_MIN_INTERVAL_MS);
       expect(GPU_SORT_FAST_MIN_INTERVAL_MS).toBeLessThan(GPU_SORT_MIN_INTERVAL_MS);
     });
 
-    it("keeps the sort near 30% of the GPU", () => {
-      expect(gpuSortIntervalMs(0, 15)).toBeCloseTo(50, 6);
-      expect(gpuSortIntervalMs(0, 30)).toBeCloseTo(100, 6);
+    it("keeps the sort near 20% of the GPU", () => {
+      expect(gpuSortIntervalMs(0, 15)).toBeCloseTo(75, 6);
+      expect(gpuSortIntervalMs(0, 30)).toBeCloseTo(150, 6);
     });
 
     it("never exceeds the ceiling, however slow the sort", () => {

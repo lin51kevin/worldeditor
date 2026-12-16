@@ -104,8 +104,12 @@ const GPU_SORT_MAX_INTERVAL_MS = 200;
  */
 export const GPU_SORT_FAST_MIN_INTERVAL_MS = 16;
 
-/** GPU share the measured sort may occupy, so rasterization keeps the rest of the frame. */
-const GPU_SORT_TARGET_DUTY = 0.3;
+/**
+ * GPU share the measured sort may occupy, so rasterization keeps the rest of the frame. A faster sort
+ * is not re-run proportionally more often: at 30% the saving was spent on extra sorts and the frame cost
+ * stayed put, so the share is held at 20%.
+ */
+const GPU_SORT_TARGET_DUTY = 0.2;
 
 /**
  * NDC margin added around the screen when the GPU sort culls splats outside the
