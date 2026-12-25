@@ -67,13 +67,27 @@ describe("Gaussian packed transform layout", () => {
     ]);
     expect(planGaussianTextureArray(17, 3, 4, 64)).toEqual({
       width: 4,
-      height: 4,
-      splatsPerPage: 16,
+      height: 3,
+      splatsPerPage: 12,
       pageCount: 2,
       transformLayers: 2,
       featureLayers: 26,
       featureTexelsPerSplat: 13,
     });
+  });
+
+  it("keeps every page layer small enough for one staging upload", () => {
+    const layout = planGaussianTextureArray(155_500_000, 0, 16384, 2048)!;
+    // A partial write makes the browser zero the whole layer through one staging buffer.
+    const layerBytes = Math.ceil((layout.width * 16) / 256) * 256 * layout.height;
+    expect(layerBytes).toBeLessThanOrEqual(256 * 1024 * 1024);
+    expect(layout.pageCount * layout.splatsPerPage).toBeGreaterThanOrEqual(155_500_000);
+  });
+
+  it("does not round a multi-page cloud up to whole square pages", () => {
+    const layout = planGaussianTextureArray(20_000_000, 3, 16384, 2048)!;
+    expect(layout.pageCount).toBe(2);
+    expect(layout.pageCount * layout.splatsPerPage - 20_000_000).toBeLessThan(layout.pageCount * layout.width);
   });
 
   it("rejects a texture plan when attribute-page layers exceed the device", () => {

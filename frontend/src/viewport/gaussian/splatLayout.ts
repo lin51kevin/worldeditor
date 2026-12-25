@@ -19,6 +19,12 @@ export const GAUSSIAN_FEATURE_HEADER_ELEMENTS = 4;
 /** Highest spherical-harmonic degree the renderer accepts. */
 export const GAUSSIAN_MAX_SH_DEGREE = 4;
 
+/**
+ * Widest page edge. The browser zeroes a partially written layer through one staging buffer, so a
+ * 4096² layer keeps that at 256 MiB; one 16384² layer can exceed `maxBufferSize` and lose the device.
+ */
+export const GAUSSIAN_MAX_PAGE_DIMENSION = 4096;
+
 /** RGBA16F texels per splat: scale/opacity header plus all SH coefficients. */
 export function gaussianFeatureTexelsForDegree(shDegree: number): number {
   if (!Number.isInteger(shDegree) || shDegree < 0 || shDegree > GAUSSIAN_MAX_SH_DEGREE) {
@@ -51,7 +57,7 @@ export function planGaussianTextureArray(
   maxTextureArrayLayers: number,
 ): GaussianTextureArrayLayout | null {
   if (!Number.isSafeInteger(count) || count <= 0) return null;
-  const dimension = Math.floor(maxTextureDimension2D);
+  const dimension = Math.min(Math.floor(maxTextureDimension2D), GAUSSIAN_MAX_PAGE_DIMENSION);
   const maxLayers = Math.floor(maxTextureArrayLayers);
   if (dimension <= 0 || maxLayers <= 0) return null;
 
@@ -70,8 +76,7 @@ export function planGaussianTextureArray(
     pageCount === 1
       ? Math.min(dimension, Math.max(1, Math.ceil(Math.sqrt(count))))
       : dimension;
-  const height =
-    pageCount === 1 ? Math.ceil(count / width) : dimension;
+  const height = Math.ceil(Math.ceil(count / pageCount) / width);
   const splatsPerPage = width * height;
   return {
     width,

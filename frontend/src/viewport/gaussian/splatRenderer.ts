@@ -13,6 +13,7 @@ import {
   type GaussianResourceMode,
 } from "./splatPipeline";
 import {
+  GAUSSIAN_MAX_PAGE_DIMENSION,
   GAUSSIAN_TRANSFORM_TEXELS,
   assertGaussianSplatBuffer,
   gaussianFeatureTexelsForDegree,
@@ -422,7 +423,10 @@ function textureArrayCapacity(device: GPUDevice, shDegree: number): number {
   ) {
     return 0;
   }
-  const dimension = Math.floor(device.limits?.maxTextureDimension2D ?? 0);
+  const dimension = Math.min(
+    Math.floor(device.limits?.maxTextureDimension2D ?? 0),
+    GAUSSIAN_MAX_PAGE_DIMENSION,
+  );
   const layers = Math.floor(device.limits?.maxTextureArrayLayers ?? 0);
   if (dimension <= 0 || layers <= 0) return 0;
   const featureLayers = gaussianFeatureTexelsForDegree(shDegree);
